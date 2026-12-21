@@ -8,6 +8,7 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  readFileSync,
   realpathSync,
   unlinkSync,
   writeFileSync,
@@ -43,27 +44,31 @@ import {
   performKeyShortcut,
   performTypeText,
 } from "./macos/backends.js";
+import { formatDoctorChecklist } from "./doctor.js";
 import { getFileVaultStatus, unlockPrebootFileVaultOverSsh } from "./macos/filevault.js";
 import { inspectMacHealth, recoverMacServices } from "./macos/health.js";
 import { getKeychainStatus, hardenHeadlessKeychain, unlockKeychain } from "./macos/keychain.js";
 import { inspectMacPowerCapabilities } from "./macos/power.js";
-import { detectProtectedPrompts } from "./macos/prompts.js";
 import { startStdioMcpServer } from "./mcp/server.js";
 import { sendWakeOnLan } from "./power/wol.js";
 import { AuditLogger } from "./security/audit.js";
+import { enforceInputGuard, type InputGuardContext } from "./security/input-guard.js";
 import {
   ALL_CAPABILITIES,
   MAX_LEASE_MINUTES,
   PolicyEngine,
   parseScopedCapabilities,
-  readOwnerSigningKey,
   type Capability,
 } from "./security/policy.js";
-import { inspectTargetSecretWarnings } from "./security/secrets.js";
-import { TargetExecutor } from "./transport/target.js";
+import { inspectTargetSecretWarnings, readSecretFile } from "./security/secrets.js";
+import { defaultLocalUsername, TargetExecutor } from "./transport/target.js";
 import { startWebUiServer } from "./ui/server.js";
 import { runMacVerificationSuite } from "./verify/runner.js";
-import { VERIFICATION_SCENARIOS } from "./verify/scenarios.js";
+import {
+  requiredVerifyCapabilities,
+  resolveVerificationScenarioIds,
+  VERIFICATION_SCENARIOS,
+} from "./verify/scenarios.js";
 
 const OWNER_AUTH_HELPER_PATH = "/usr/local/bin/t3nokvm-macos";
 
@@ -76,6 +81,8 @@ export interface CliRuntimeIo {
   stderr?: (line: string) => void;
   runBiometricAuth?: (helperPath: string, reason: string) => boolean;
   waitForever?: boolean;
+  inspectPrompts?: InputGuardContext["inspectPrompts"];
+  inspectFocus?: InputGuardContext["inspectFocus"];
 }
 
 export function parseFlags(args: string[]): { positional: string[]; flags: Map<string, string> } {
@@ -118,7 +125,12 @@ function isPemAuthMaterial(raw: string): boolean {
 
 function verifyOwnerAuthToken(token: string | undefined, ownerAuthTokenFile: string | undefined): boolean {
   if (!token || !ownerAuthTokenFile) return false;
-  const expected = readOwnerSigningKey(ownerAuthTokenFile);
+  let expected: string;
+  try {
+    expected = readSecretFile(ownerAuthTokenFile, "owner auth token").trim();
+  } catch {
+    return false;
+  }
   if (!expected) return false;
   if (isPemAuthMaterial(expected)) return false;
   const a = Buffer.from(token.trim(), "utf8");
@@ -235,6 +247,13 @@ function buildPrintT3ConfigPayload(cliEntryPath: string): Record<string, unknown
   };
 }
 
+function readPackageVersion(): string {
+  const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
+    version: string;
+  };
+  return pkg.version;
+}
+
 function formatHelp(): string {
   return `t3nokvm - Software-first macOS KVM & Control Plane for AI Agents (T3 Code MCP)
 
@@ -246,7 +265,7 @@ Usage:
                [--password-file <path> | --password-keychain <service:account> | --password-env <VAR>]
                                              Create or update ~/.config/t3nokvm/config.json
   t3nokvm status [--target <id>]             Inspect target and policy status (observe capability)
-  t3nokvm doctor [--target <id>]             Check macOS RFB, pboard, Keychain, FileVault, DriverKit, and secret safety
+  t3nokvm doctor [--target <id>] [--json]    Checklist of macOS RFB, pboard, Keychain, FileVault, helper, and secret safety (exit 1 on failures)
   t3nokvm grant --cap <cap1,cap2> [--target <id>] [--minutes <1..60>] [--reason <text>]
                                              Grant a scoped, time-boxed owner authorization lease (TTY + Touch ID gated)
   t3nokvm revoke                             Revoke all active owner leases
@@ -270,10 +289,11 @@ Usage:
                                              Send Wake-on-LAN magic packets to wake a sleeping Mac
   t3nokvm power [--target <id>]              Inspect macOS power, autorestart, WoL, and freeze settings
   t3nokvm unlock-filevault [--target <id>]   Unlock macOS 26+ Apple Silicon FileVault over strict-host-key SSH
-  t3nokvm verify [--target <id>] [--out <dir>] [--include-destructive]
+  t3nokvm verify [--target <id>] [--out <dir>] [--scenarios <id,id>] [--include-destructive]
                                              Run empirical macOS prompt & capability verification suite
   t3nokvm scenarios                          List all verification scenarios
   t3nokvm print-t3-config                    Print T3 Code MCP server registration payload (no password env vars)
+  t3nokvm --version                          Print the installed t3nokvm version
 `;
 }
 
@@ -290,8 +310,16 @@ export async function runCli(argv: string[], io: CliRuntimeIo = {}): Promise<voi
     stdout(formatHelp());
     return;
   }
+  if (cmd === "-v" || cmd === "--version" || cmd === "version") {
+    stdout(readPackageVersion());
+    return;
+  }
 
   const { positional, flags } = parseFlags(rest);
+  if (flags.has("help") || positional.includes("-h")) {
+    stdout(formatHelp());
+    return;
+  }
 
   if (cmd === "mcp") {
     await startStdioMcpServer();
@@ -374,7 +402,7 @@ export async function runCli(argv: string[], io: CliRuntimeIo = {}): Promise<voi
     const existing = loadConfig();
     const targetId = flags.get("target") ?? "mac";
     const host = flags.get("host") ?? "127.0.0.1";
-    const user = flags.get("user") ?? env["USER"];
+    const user = flags.get("user") ?? defaultLocalUsername(env);
     const mode = host === "127.0.0.1" || host === "localhost" ? "local" : "ssh";
     const policyMode = PolicyModeSchema.parse(
       flags.get("policy") ?? existing.policyMode ?? "owner-approved",
@@ -444,9 +472,19 @@ export async function runCli(argv: string[], io: CliRuntimeIo = {}): Promise<voi
     stdout(
       `Default target: ${targetId} (${mode} -> ${host}), policyMode: ${policyMode}, sshHostKeyStrict: ${sshHostKeyStrict}`,
     );
+    if (!flags.has("user")) {
+      stdout(
+        `Using local username "${user ?? "(unknown)"}" for the Mac login; pass --user <mac-user> if it differs.`,
+      );
+    }
     if (loginPasswordRef.source === "keychain") {
       stdout(
-        `Secret ref: keychain:${loginPasswordRef.service}/${loginPasswordRef.account} (store with \`security add-generic-password -s ${loginPasswordRef.service} -a ${loginPasswordRef.account} -w\`)`,
+        `Secret ref: keychain:${loginPasswordRef.service}/${loginPasswordRef.account} (store with \`security add-generic-password -U -s ${loginPasswordRef.service} -a ${loginPasswordRef.account} -w\`)`,
+      );
+    } else if (loginPasswordRef.source === "file" && platform === "win32") {
+      const p = loginPasswordRef.path.replace(/'/g, "''");
+      stdout(
+        `Secret ref: file:${loginPasswordRef.path} (write it from PowerShell with hidden input, then restrict it to your account: $pw = Read-Host -AsSecureString 'Mac password'; [IO.File]::WriteAllText('${p}', [Net.NetworkCredential]::new('', $pw).Password); icacls '${p}' /inheritance:r /grant:r "$($env:USERNAME):R")`,
       );
     } else if (loginPasswordRef.source === "file") {
       stdout(
@@ -683,55 +721,23 @@ export async function runCli(argv: string[], io: CliRuntimeIo = {}): Promise<voi
     });
   };
 
-  const enforceInputPolicy = async (
+  const enforceInputPolicy = (
     action: string,
     metadata?: Record<string, unknown>,
-  ): Promise<{ protectedActive: boolean }> => {
-    if (policy.isKilled() || config.policyMode === "observe") {
-      const early = policy.evaluate("input", target.id);
-      audit.record({
+  ): Promise<{ protectedActive: boolean }> =>
+    enforceInputGuard(
+      {
         actor: "t3nokvm-cli",
-        target: target.id,
-        action,
-        capability: "input",
-        decision: "deny",
-        reason: early.reason,
-        metadata,
-      });
-      throw new Error(`Policy denied "${action}": ${early.reason}`);
-    }
-    const promptCheck = await detectProtectedPrompts(exec);
-    const capability: Capability = promptCheck.protectedActive ? "protected-prompt" : "input";
-    const fullMetadata = {
-      ...metadata,
-      protectedContext: promptCheck.protectedActive,
-      promptInspectionAvailable: promptCheck.available,
-      promptFailClosed: promptCheck.failClosed,
-    };
-    const decision = policy.evaluate(capability, target.id);
-    if (!decision.allowed) {
-      audit.record({
-        actor: "t3nokvm-cli",
-        target: target.id,
-        action,
-        capability,
-        decision: "deny",
-        reason: `${decision.reason} [${promptCheck.reason}]`,
-        metadata: fullMetadata,
-      });
-      throw new Error(`Policy denied "${action}": ${decision.reason}`);
-    }
-    audit.record({
-      actor: "t3nokvm-cli",
-      target: target.id,
+        exec,
+        policy,
+        policyMode: config.policyMode,
+        audit,
+        inspectPrompts: io.inspectPrompts,
+        inspectFocus: io.inspectFocus,
+      },
       action,
-      capability,
-      decision: "allow",
-      reason: `${decision.reason} [${promptCheck.reason}]`,
-      metadata: fullMetadata,
-    });
-    return { protectedActive: promptCheck.protectedActive };
-  };
+      metadata,
+    );
 
   if (cmd === "doctor" || cmd === "status") {
     enforcePolicy("observe", cmd);
@@ -750,6 +756,20 @@ export async function runCli(argv: string[], io: CliRuntimeIo = {}): Promise<voi
       securityWarnings.push(
         `Security warning (${target.id}): rfbAllowInsecureAuth is true. Disable it to enforce Apple DH (Type 30) RFB authentication.`,
       );
+    }
+    if (cmd === "doctor" && !flags.has("json")) {
+      const { lines, failed } = formatDoctorChecklist({
+        target: target.id,
+        health,
+        keychain: kc,
+        filevault: fv,
+        leasesIntegrity: policy.verifyLeasesIntegrity(),
+        killSwitchActive: policy.isKilled(),
+        securityWarnings,
+      });
+      for (const line of lines) stdout(line);
+      if (failed) process.exitCode = 1;
+      return;
     }
     stdout(
       JSON.stringify(
@@ -938,16 +958,21 @@ export async function runCli(argv: string[], io: CliRuntimeIo = {}): Promise<voi
 
   if (cmd === "verify") {
     const outDir = flags.get("out") ?? `./verify-reports/${target.id}-${Date.now()}`;
-    const scenarioIds = flags.has("scenarios")
-      ? flags.get("scenarios")!.split(",").map((s) => s.trim())
-      : undefined;
-    enforcePolicy("protected-prompt", "verify", {
-      includeDestructive: flags.get("include-destructive") === "true",
+    const scenarioIds = resolveVerificationScenarioIds(
+      flags.has("scenarios") ? flags.get("scenarios")!.split(",").map((s) => s.trim()) : undefined,
+    );
+    const includeDestructive = flags.get("include-destructive") === "true";
+    const verifyMeta = { includeDestructive, scenarioIds };
+    for (const cap of requiredVerifyCapabilities(
       scenarioIds,
-    });
+      includeDestructive,
+      Boolean(target.loginPasswordRef),
+    )) {
+      enforcePolicy(cap, "verify", verifyMeta);
+    }
     const { report, jsonPath, markdownPath } = await runMacVerificationSuite(exec, {
       outputDir: outDir,
-      includeDestructive: flags.get("include-destructive") === "true",
+      includeDestructive,
       scenarioIds,
     });
     stdout(`Verification report written to:\n- ${markdownPath}\n- ${jsonPath}\n`);

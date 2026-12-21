@@ -7,6 +7,11 @@ unset BASH_ENV ENV CDPATH
 # One-time owner bootstrap script for a target macOS machine.
 # Run physically (or in an authorized local terminal) on the Mac you want to manage with t3nokvm.
 
+if [ "$(uname -s)" != "Darwin" ]; then
+  echo "Error: setup-macos-host.sh runs on the target Mac. On the controller, run: t3nokvm init --target mac --host <mac-ip> --user <mac-user>" >&2
+  exit 1
+fi
+
 echo "==> t3nokvm macOS Host Setup"
 echo "    macOS $(sw_vers -productVersion) ($(uname -m))"
 
@@ -37,7 +42,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 HELPER_DIR="$REPO_ROOT/native/macos-helper"
 
-if command -v swift >/dev/null 2>&1 && [ -d "$HELPER_DIR" ]; then
+if xcode-select -p >/dev/null 2>&1 && command -v swift >/dev/null 2>&1 && [ -d "$HELPER_DIR" ]; then
   echo "==> Building t3nokvm-macos Swift helper..."
   (cd "$HELPER_DIR" && swift build -c release)
   HELPER_SRC="$HELPER_DIR/.build/release/t3nokvm-macos"
@@ -48,7 +53,10 @@ if command -v swift >/dev/null 2>&1 && [ -d "$HELPER_DIR" ]; then
   sudo install -m 0755 -o root -g wheel "$HELPER_SRC" /usr/local/bin/t3nokvm-macos
   echo "    [OK] Installed /usr/local/bin/t3nokvm-macos"
 else
-  echo "    [SKIP] Xcode Command Line Tools (swift) not installed; RFB & SSH features still work without t3nokvm-macos."
+  echo "    [ACTION NEEDED] Install Xcode Command Line Tools: xcode-select --install"
+  echo "                    Then re-run this script. Without them there is no t3nokvm-macos helper and no python3,"
+  echo "                    so protected-prompt detection fails closed (every input needs a protected-prompt lease),"
+  echo "                    and the pboard probe and clipboard tools stop working."
 fi
 
 # 5. Check Apple Silicon macOS 26+ pre-boot FileVault SSH unlock capability
@@ -59,7 +67,8 @@ else
 fi
 
 echo ""
-echo "==> Done! Next steps:"
-echo "    1. Run: t3nokvm init --target mac --host <this-mac-ip-or-127.0.0.1> --user $(whoami)"
+echo "==> Done! Next steps (on the controller machine that runs your agent):"
+echo "    1. Run: t3nokvm init --target mac --host <this-mac-ip> --user $(whoami)"
+echo "       (use --host 127.0.0.1 only if the agent runs on this Mac)"
 echo "    2. Run: t3nokvm doctor --target mac"
 echo "    3. Run: t3nokvm verify --target mac --out ./verify-reports/macbook"

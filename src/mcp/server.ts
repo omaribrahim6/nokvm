@@ -42,20 +42,22 @@ import {
   inspectMacPowerCapabilities,
 } from "../macos/power.js";
 import {
-  detectProtectedPrompts,
   inspectActivePrompts,
-  inspectFocus,
   type FocusInspectionResult,
   type PromptInspectionResult,
 } from "../macos/prompts.js";
 import { executePowerCycle } from "../power/provider.js";
 import { sendWakeOnLan } from "../power/wol.js";
 import { AuditLogger } from "../security/audit.js";
+import { enforceInputGuard } from "../security/input-guard.js";
 import { PolicyEngine, type Capability } from "../security/policy.js";
 import { inspectTargetSecretWarnings } from "../security/secrets.js";
 import { TargetExecutor } from "../transport/target.js";
 import { runMacVerificationSuite } from "../verify/runner.js";
-import { resolveVerificationScenarioIds } from "../verify/scenarios.js";
+import {
+  requiredVerifyCapabilities,
+  resolveVerificationScenarioIds,
+} from "../verify/scenarios.js";
 
 export interface CreateServerOptions {
   config?: T3NoKVMConfig;
@@ -63,6 +65,13 @@ export interface CreateServerOptions {
   inspectPrompts?: (exec: TargetExecutor) => Promise<PromptInspectionResult>;
   inspectFocus?: (exec: TargetExecutor) => Promise<FocusInspectionResult>;
 }
+
+const CoordinateSpaceArg = z
+  .enum(["logical", "framebuffer"])
+  .optional()
+  .describe(
+    "Coordinate system: 'logical' (1x Quartz/AX points, the pixels of a default mac_screenshot, auto-scaled for Retina RFB) or 'framebuffer' (raw Retina pixels, as in mac_screenshot with fullResolution: true)",
+  );
 
 function isPathInside(parent: string, candidate: string): boolean {
   const rel = relative(parent, candidate);
@@ -253,100 +262,28 @@ export function createNoKvmMcpServer(options: CreateServerOptions = {}): McpServ
     return { config, exec: new TargetExecutor(target), audit, policy };
   }
 
-  /**
-   * Server-side fail-closed guard for ALL input tools (mac_click, mac_move, mac_scroll,
-   * mac_type, mac_key). Always inspects protected prompts strictly server-side; if a
-   * protected prompt is detected OR inspection fails/is unavailable, escalates to
-   * requiring an active "protected-prompt" lease.
-   */
+  /** Server-side fail-closed guard for ALL input tools (shared with the CLI). */
   async function guardInput(
     action: string,
     targetId: string | undefined,
     metadata?: Record<string, unknown>,
-  ): Promise<{
-    config: T3NoKVMConfig;
-    exec: TargetExecutor;
-    audit: AuditLogger;
-    policy: PolicyEngine;
-    protectedActive: boolean;
-  }> {
+  ): Promise<{ exec: TargetExecutor; protectedActive: boolean }> {
     const config = getConfig();
-    const target = resolveTarget(config, targetId);
-    const policy = createPolicy(config);
-    const audit = new AuditLogger(getAuditLogPath(config));
-    const exec = new TargetExecutor(target);
-
-    if (policy.isKilled() || config.policyMode === "observe") {
-      const earlyDecision = policy.evaluate("input", target.id);
-      audit.record({
+    const exec = new TargetExecutor(resolveTarget(config, targetId));
+    const { protectedActive } = await enforceInputGuard(
+      {
         actor,
-        target: target.id,
-        action,
-        capability: "input",
-        decision: "deny",
-        reason: earlyDecision.reason,
-        metadata,
-      });
-      throw new Error(`Policy denied "${action}": ${earlyDecision.reason}`);
-    }
-
-    const promptCheck = await detectProtectedPrompts(exec, options.inspectPrompts);
-    let focus: FocusInspectionResult | null = null;
-    let focusError: string | undefined;
-    let focusProtected = false;
-    if (!promptCheck.protectedActive) {
-      try {
-        focus = await (options.inspectFocus ?? inspectFocus)(exec);
-        focusProtected =
-          focus.available && (focus.isSecureTextField || focus.ownedByProtectedAuth);
-      } catch (err) {
-        focusError = err instanceof Error ? err.message : String(err);
-      }
-    }
-    const protectedActive = promptCheck.protectedActive || focusProtected;
-    const cap: Capability = protectedActive ? "protected-prompt" : "input";
-    const focusReason = focusProtected
-      ? `Protected focus detected (isSecureTextField=${Boolean(focus?.isSecureTextField)}, ownedByProtectedAuth=${Boolean(focus?.ownedByProtectedAuth)}, verifiedCodeSignature=${String(focus?.verifiedCodeSignature ?? "unknown")}).`
-      : focus
-        ? `Focus inspection did not require protected context (available=${focus.available}).`
-        : promptCheck.protectedActive
-          ? "Focus inspection skipped because a protected prompt is already active."
-          : `Focus inspection failed (${focusError ?? "unavailable"}).`;
-    const reason = `${promptCheck.reason} ${focusReason}`;
-    const fullMeta = {
-      ...metadata,
-      protectedContext: protectedActive,
-      promptInspectionAvailable: promptCheck.available,
-      promptFailClosed: promptCheck.failClosed,
-      focusProtected,
-      focusInspectionAvailable: focus?.available ?? false,
-    };
-
-    const decision = policy.evaluate(cap, target.id);
-    if (!decision.allowed) {
-      audit.record({
-        actor,
-        target: target.id,
-        action,
-        capability: cap,
-        decision: "deny",
-        reason: `${decision.reason} [${reason}]`,
-        metadata: fullMeta,
-      });
-      throw new Error(`Policy denied "${action}": ${decision.reason}`);
-    }
-
-    audit.record({
-      actor,
-      target: target.id,
+        exec,
+        policy: createPolicy(config),
+        policyMode: config.policyMode,
+        audit: new AuditLogger(getAuditLogPath(config)),
+        inspectPrompts: options.inspectPrompts,
+        inspectFocus: options.inspectFocus,
+      },
       action,
-      capability: cap,
-      decision: "allow",
-      reason: `${decision.reason} [${reason}]`,
-      metadata: fullMeta,
-    });
-
-    return { config, exec, audit, policy, protectedActive };
+      metadata,
+    );
+    return { exec, protectedActive };
   }
 
   // 1. mac_status
@@ -403,13 +340,20 @@ export function createNoKvmMcpServer(options: CreateServerOptions = {}): McpServ
         .boolean()
         .optional()
         .describe("Use ScreenCaptureKit via t3nokvm-macos helper when available instead of RFB"),
+      fullResolution: z
+        .boolean()
+        .optional()
+        .describe(
+          "Return raw Retina framebuffer pixels instead of the default logical-size image (whose pixels are mac_click's default 'logical' coordinates)",
+        ),
     },
-    async ({ target, preferScreenCaptureKit }) => {
+    async ({ target, preferScreenCaptureKit, fullResolution }) => {
       const { exec } = guard("observe", "mac_screenshot", target, {
         preferScreenCaptureKit: Boolean(preferScreenCaptureKit),
+        fullResolution: Boolean(fullResolution),
       });
       const [capture, prompts] = await Promise.all([
-        captureScreenshot(exec, Boolean(preferScreenCaptureKit)),
+        captureScreenshot(exec, Boolean(preferScreenCaptureKit), !fullResolution),
         inspectActivePrompts(exec).catch(() => null),
       ]);
 
@@ -427,6 +371,9 @@ export function createNoKvmMcpServer(options: CreateServerOptions = {}): McpServ
                 backendUsed: capture.backendUsed,
                 width: capture.width,
                 height: capture.height,
+                imageCoordinateSpace: capture.imageCoordinateSpace,
+                framebufferWidth: capture.framebufferWidth,
+                framebufferHeight: capture.framebufferHeight,
                 logicalWidth: capture.logicalWidth,
                 logicalHeight: capture.logicalHeight,
                 scaleFactor: capture.scaleFactor,
@@ -469,10 +416,7 @@ export function createNoKvmMcpServer(options: CreateServerOptions = {}): McpServ
       button: z.enum(["left", "middle", "right"]).optional(),
       clickCount: z.number().int().min(1).max(3).optional(),
       backend: BackendTypeSchema.optional(),
-      coordinateSpace: z
-        .enum(["logical", "framebuffer"])
-        .optional()
-        .describe("Coordinate system: 'logical' (1x Quartz/AX points, auto-scaled for Retina RFB) or 'framebuffer' (raw PNG pixels)"),
+      coordinateSpace: CoordinateSpaceArg,
     },
     async ({ target, x, y, button, clickCount, backend, coordinateSpace }) => {
       const { exec, protectedActive } = await guardInput("mac_click", target, {
@@ -509,13 +453,20 @@ export function createNoKvmMcpServer(options: CreateServerOptions = {}): McpServ
       x: z.number(),
       y: z.number(),
       backend: BackendTypeSchema.optional(),
+      coordinateSpace: CoordinateSpaceArg,
     },
-    async ({ target, x, y, backend }) => {
-      const { exec, protectedActive } = await guardInput("mac_move", target, { x, y, backend });
+    async ({ target, x, y, backend, coordinateSpace }) => {
+      const { exec, protectedActive } = await guardInput("mac_move", target, {
+        x,
+        y,
+        backend,
+        coordinateSpace: coordinateSpace ?? "logical",
+      });
       const res = await performMove(exec, {
         x,
         y,
         backend,
+        coordinateSpace,
         isProtectedContext: protectedActive,
       });
       return {
@@ -532,21 +483,24 @@ export function createNoKvmMcpServer(options: CreateServerOptions = {}): McpServ
       target: z.string().optional(),
       x: z.number(),
       y: z.number(),
-      deltaY: z.number().int(),
+      deltaY: z.number().int().min(-50).max(50),
       backend: BackendTypeSchema.optional(),
+      coordinateSpace: CoordinateSpaceArg,
     },
-    async ({ target, x, y, deltaY, backend }) => {
+    async ({ target, x, y, deltaY, backend, coordinateSpace }) => {
       const { exec, protectedActive } = await guardInput("mac_scroll", target, {
         x,
         y,
         deltaY,
         backend,
+        coordinateSpace: coordinateSpace ?? "logical",
       });
       const res = await performScroll(exec, {
         x,
         y,
         deltaY,
         backend,
+        coordinateSpace,
         isProtectedContext: protectedActive,
       });
       return {
@@ -561,7 +515,7 @@ export function createNoKvmMcpServer(options: CreateServerOptions = {}): McpServ
     "Type non-secret text into the focused macOS UI element. Never pass passwords here; use mac_unlock_session or mac_keychain_unlock for owner-brokered credentials. Escalates to requiring a protected-prompt lease when a protected prompt is active or prompt inspection is unavailable.",
     {
       target: z.string().optional(),
-      text: z.string(),
+      text: z.string().max(4096),
       pressEnter: z.boolean().optional(),
       backend: BackendTypeSchema.optional(),
     },
@@ -781,22 +735,13 @@ export function createNoKvmMcpServer(options: CreateServerOptions = {}): McpServ
         scenarioIds: selectedScenarioIds,
       };
       const { exec } = guard("protected-prompt", "mac_verify_prompts", target, verifyMeta);
-      if (selectedScenarioIds.includes("virtual-display-headless")) {
-        guard("virtual-display", "mac_verify_prompts", target, verifyMeta);
-      }
-      if (
-        includeDestructive &&
-        selectedScenarioIds.includes("pboard-hang-immunity-and-recovery")
-      ) {
-        guard("service-recovery", "mac_verify_prompts", target, verifyMeta);
-      }
-      if (includeDestructive && exec.target.loginPasswordRef) {
-        if (selectedScenarioIds.includes("keychain-status-unlock-and-hardening")) {
-          guard("keychain", "mac_verify_prompts", target, verifyMeta);
-        }
-        if (selectedScenarioIds.includes("lock-screen-capture-and-unlock")) {
-          guard("unlock-session", "mac_verify_prompts", target, verifyMeta);
-        }
+      const caps = requiredVerifyCapabilities(
+        selectedScenarioIds,
+        Boolean(includeDestructive),
+        Boolean(exec.target.loginPasswordRef),
+      );
+      for (const cap of caps.filter((c) => c !== "protected-prompt")) {
+        guard(cap, "mac_verify_prompts", target, verifyMeta);
       }
       const outDir =
         requestedOutDir ?? resolveSafeVerificationOutputDir(undefined, exec.target.id);
