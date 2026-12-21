@@ -33,6 +33,15 @@ describe("Web KVM console HTML", () => {
     expect(html).toContain("Math.min(frameWidth - 1,");
     expect(html).toContain("Math.min(frameHeight - 1,");
   });
+
+  it("renders frames and dirty-rect patches onto a canvas via createImageBitmap with Image fallback", () => {
+    expect(html).toContain('<canvas id="screen"');
+    expect(html).toContain('aria-label="macOS live RFB stream"');
+    expect(html).toContain("addEventListener('patch'");
+    expect(html).toContain("createImageBitmap");
+    expect(html).toContain("ctx.drawImage(bmp, p.x, p.y)");
+    expect(html).toContain("data-loaded");
+  });
 });
 
 function inlineScript(html: string): string {
@@ -61,11 +70,11 @@ type Handler =(ev: Record<string, unknown>) => void;
 
 function pointerHarness() {
   const script = inlineScript(renderHtml("mac"));
-  const segment = between(script, "function maskFromButtons", "img.addEventListener('wheel'");
+  const segment = between(script, "function maskFromButtons", "canvas.addEventListener('wheel'");
   const handlers: Record<string, Handler> = {};
   const sent: number[] = [];
   let releases = 0;
-  const img = {
+  const canvas = {
     addEventListener: (type: string, fn: Handler) => (handlers[type] = fn),
     setPointerCapture: () => {},
   };
@@ -74,7 +83,7 @@ function pointerHarness() {
     return Promise.resolve();
   };
   const make = new Function(
-    "img",
+    "canvas",
     "wrap",
     "fetch",
     "onRelease",
@@ -84,7 +93,7 @@ function pointerHarness() {
      ${segment}
      return { mask: () => pointerMask };`,
   );
-  const state = make(img, { focus: () => {} }, fetchStub, () => releases++) as { mask: () => number };
+  const state = make(canvas, { focus: () => {} }, fetchStub, () => releases++) as { mask: () => number };
   const fire = (type: string, buttons: number) =>
     handlers[type]!({ buttons, pointerId: 1, preventDefault: () => {} });
   return { fire, sent, state, releases: () => releases };
