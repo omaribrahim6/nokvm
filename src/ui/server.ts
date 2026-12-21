@@ -493,11 +493,16 @@ export async function startWebUiServer(options: StartUiOptions = {}): Promise<{
         const cached = session.getLastFrame();
         if (cached) onFrame(cached);
         if (!cleaned) {
-          void session.ensureConnected().catch((err) => {
-            if (!cleaned) {
-              onDisconnected(err instanceof Error ? err.message : String(err));
-            }
-          });
+          void session
+            .ensureConnected()
+            .then(async () => {
+              if (!cleaned && !session.getLastFrame()) await session.snapshotNow();
+            })
+            .catch((err) => {
+              if (!cleaned) {
+                onDisconnected(err instanceof Error ? err.message : String(err));
+              }
+            });
         }
         return;
       }
