@@ -55,19 +55,24 @@ export function buildSshBaseArgs(target: TargetConfig): string[] {
   return args;
 }
 
+export const MAX_COMMAND_OUTPUT_BYTES = 4 * 1024 * 1024;
+const MAX_TUNNEL_STDERR_CHARS = 8 * 1024;
+
 export function runCommand(
   cmd: string,
   args: string[],
-  options: { stdin?: string; timeoutMs?: number } = {},
+  options: { stdin?: string; timeoutMs?: number; maxOutputBytes?: number } = {},
 ): Promise<ExecResult> {
+  const maxOutputBytes = options.maxOutputBytes ?? MAX_COMMAND_OUTPUT_BYTES;
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args, {
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
       env: buildSanitizedChildEnv(),
     });
-    let stdout = "";
-    let stderr = "";
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    let outputBytes = 0;
     let finished = false;
 
     const timer =
@@ -81,13 +86,22 @@ export function runCommand(
           }, options.timeoutMs)
         : null;
 
+    const collect = (chunks: Buffer[]) => (d: Buffer) => {
+      if (finished) return;
+      outputBytes += d.length;
+      if (outputBytes > maxOutputBytes) {
+        finished = true;
+        if (timer) clearTimeout(timer);
+        child.kill("SIGKILL");
+        reject(new Error(`Command output exceeded ${maxOutputBytes} bytes: ${cmd}`));
+        return;
+      }
+      chunks.push(d);
+    };
+
     child.stdin.on("error", () => {});
-    child.stdout.on("data", (d: Buffer) => {
-      stdout += d.toString("utf8");
-    });
-    child.stderr.on("data", (d: Buffer) => {
-      stderr += d.toString("utf8");
-    });
+    child.stdout.on("data", collect(stdoutChunks));
+    child.stderr.on("data", collect(stderrChunks));
     child.on("error", (err) => {
       if (!finished) {
         finished = true;
@@ -99,7 +113,11 @@ export function runCommand(
       if (!finished) {
         finished = true;
         if (timer) clearTimeout(timer);
-        resolve({ stdout, stderr, exitCode: code ?? 1 });
+        resolve({
+          stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+          stderr: Buffer.concat(stderrChunks).toString("utf8"),
+          exitCode: code ?? 1,
+        });
       }
     });
 
@@ -113,7 +131,7 @@ export function runCommand(
 export function runSshCommand(
   target: TargetConfig,
   remoteCommand: string,
-  options: { stdin?: string; timeoutMs?: number } = {},
+  options: { stdin?: string; timeoutMs?: number; maxOutputBytes?: number } = {},
 ): Promise<ExecResult> {
   const args = [...buildSshBaseArgs(target), remoteCommand];
   return runCommand("ssh", args, options);
@@ -188,7 +206,7 @@ export async function openSshTunnel(
 
   let stderrBuf = "";
   child.stderr?.on("data", (d: Buffer) => {
-    stderrBuf += d.toString("utf8");
+    stderrBuf = (stderrBuf + d.toString("utf8")).slice(-MAX_TUNNEL_STDERR_CHARS);
   });
 
   try {
