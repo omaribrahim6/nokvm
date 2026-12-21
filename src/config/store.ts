@@ -1,9 +1,13 @@
 import { randomUUID } from "node:crypto";
 import {
   chmodSync,
+  closeSync,
+  constants,
   existsSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
   renameSync,
   unlinkSync,
@@ -169,41 +173,50 @@ export function loadSystemPolicy(policyPath?: string): SystemPolicyConfig | null
   const isDefaultPath = policyPath === undefined;
   const path = policyPath ?? SYSTEM_POLICY_PATH;
 
+  let text: string;
   if (process.platform !== "win32") {
-    let stat;
+    let fd: number;
     try {
-      stat = lstatSync(path);
+      fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
       if (code === "ENOENT" || code === "ENOTDIR") {
         return null;
       }
+      if (code === "ELOOP") {
+        throw new Error(`Refusing to load system policy: ${path} is a symlink.`);
+      }
       throw new Error(
         `Refusing to load system policy at ${path}: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
-    if (stat.isSymbolicLink()) {
-      throw new Error(`Refusing to load system policy: ${path} is a symlink.`);
-    }
-    if (!stat.isFile()) {
-      throw new Error(`Refusing to load system policy: ${path} is not a regular file.`);
-    }
-    if ((stat.mode & 0o022) !== 0) {
-      throw new Error(
-        `Refusing to load system policy: ${path} is group or world writable (mode ${(stat.mode & 0o777).toString(8)}).`,
-      );
-    }
-    if (isDefaultPath && stat.uid !== 0) {
-      throw new Error(
-        `Refusing to load system policy: ${path} is not owned by root (uid ${stat.uid}).`,
-      );
+    try {
+      const stat = fstatSync(fd);
+      if (!stat.isFile()) {
+        throw new Error(`Refusing to load system policy: ${path} is not a regular file.`);
+      }
+      if ((stat.mode & 0o022) !== 0) {
+        throw new Error(
+          `Refusing to load system policy: ${path} is group or world writable (mode ${(stat.mode & 0o777).toString(8)}).`,
+        );
+      }
+      if (isDefaultPath && stat.uid !== 0) {
+        throw new Error(
+          `Refusing to load system policy: ${path} is not owned by root (uid ${stat.uid}).`,
+        );
+      }
+      text = readFileSync(fd, "utf8");
+    } finally {
+      closeSync(fd);
     }
   } else if (!existsSync(path)) {
     return null;
+  } else {
+    text = readFileSync(path, "utf8");
   }
 
   try {
-    const raw = JSON.parse(readFileSync(path, "utf8")) as unknown;
+    const raw = JSON.parse(text) as unknown;
     return SystemPolicyConfigSchema.parse(raw);
   } catch (err) {
     throw new Error(

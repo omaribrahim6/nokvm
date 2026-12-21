@@ -1,4 +1,5 @@
 import type { BackendType } from "../config/schema.js";
+import { downscaleRgba, encodeRgbaToPng } from "../rfb/png.js";
 import { resolveSecret } from "../security/secrets.js";
 import { shellQuote, type TargetExecutor } from "../transport/target.js";
 import { inspectMacHealth, type MacHealthReport } from "./health.js";
@@ -8,8 +9,13 @@ export type CoordinateSpace = "logical" | "framebuffer";
 
 export interface CaptureResult {
   backendUsed: "rfb" | "screencapturekit";
+  /** Dimensions of the returned PNG. */
   width: number;
   height: number;
+  /** Coordinate space of the returned PNG's pixels ("logical" matches mac_click's default). */
+  imageCoordinateSpace: CoordinateSpace;
+  framebufferWidth?: number;
+  framebufferHeight?: number;
   logicalWidth?: number;
   logicalHeight?: number;
   scaleFactor?: number;
@@ -17,6 +23,9 @@ export interface CaptureResult {
   byteLength: number;
   desktopName?: string;
 }
+
+/** A 5K Retina PNG as base64 JSON can exceed the 4 MiB default command output cap. */
+export const SCK_SCREENSHOT_MAX_OUTPUT_BYTES = 32 * 1024 * 1024;
 
 const logicalSizeCache = new Map<string, { width: number; height: number; expiresAt: number }>();
 
@@ -122,12 +131,17 @@ export async function resolveEffectiveBackend(
 export async function captureScreenshot(
   exec: TargetExecutor,
   preferScreenCaptureKit = false,
+  downscaleToLogical = false,
 ): Promise<CaptureResult> {
+  const logical = await getLogicalDisplaySize(exec).catch(() => null);
+  const scaleFactorFor = (pixelWidth: number) =>
+    logical && logical.width > 0 ? Number((pixelWidth / logical.width).toFixed(2)) : undefined;
+
   if (preferScreenCaptureKit) {
     const helperPath = exec.target.macosHelperPath ?? "/usr/local/bin/t3nokvm-macos";
     const res = await exec.execShell(
       `if [ -x ${shellQuote(helperPath)} ]; then ${shellQuote(helperPath)} screenshot --base64; fi`,
-      { timeoutMs: 12000 },
+      { timeoutMs: 12000, maxOutputBytes: SCK_SCREENSHOT_MAX_OUTPUT_BYTES },
     );
     if (res.exitCode === 0 && res.stdout.trim().startsWith("{")) {
       const parsed = JSON.parse(res.stdout) as {
@@ -140,24 +154,44 @@ export async function captureScreenshot(
         backendUsed: "screencapturekit",
         width: parsed.width,
         height: parsed.height,
+        imageCoordinateSpace: "framebuffer",
+        framebufferWidth: parsed.width,
+        framebufferHeight: parsed.height,
+        logicalWidth: logical?.width,
+        logicalHeight: logical?.height,
+        scaleFactor: scaleFactorFor(parsed.width),
         pngBase64: parsed.pngBase64,
         byteLength: buf.length,
       };
     }
   }
 
-  const logical = await getLogicalDisplaySize(exec).catch(() => null);
   return exec.withRfb(async (client) => {
     const frame = await client.captureFrame(15000);
+    const shrink =
+      downscaleToLogical &&
+      logical !== null &&
+      logical.width < frame.width &&
+      logical.height < frame.height;
+    const png = shrink
+      ? encodeRgbaToPng(
+          downscaleRgba(frame.rgba, frame.width, frame.height, logical.width, logical.height),
+          logical.width,
+          logical.height,
+        )
+      : frame.png;
     return {
       backendUsed: "rfb",
-      width: frame.width,
-      height: frame.height,
+      width: shrink ? logical.width : frame.width,
+      height: shrink ? logical.height : frame.height,
+      imageCoordinateSpace: shrink ? "logical" : "framebuffer",
+      framebufferWidth: frame.width,
+      framebufferHeight: frame.height,
       logicalWidth: logical?.width,
       logicalHeight: logical?.height,
-      scaleFactor: logical && logical.width > 0 ? Number((frame.width / logical.width).toFixed(2)) : undefined,
-      pngBase64: frame.png.toString("base64"),
-      byteLength: frame.png.length,
+      scaleFactor: scaleFactorFor(frame.width),
+      pngBase64: png.toString("base64"),
+      byteLength: png.length,
       desktopName: frame.desktopName,
     };
   });

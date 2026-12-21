@@ -3,6 +3,7 @@ import type { TargetConfig } from "../config/schema.js";
 import { RfbClient, type RfbFrame } from "../rfb/client.js";
 import { resolveSecret } from "../security/secrets.js";
 import { openSshTunnel, type ManagedSshTunnel } from "../transport/ssh.js";
+import { assertRfbTransportAllowed, defaultLocalUsername } from "../transport/target.js";
 
 export interface StreamFramePayload {
   seq: number;
@@ -46,6 +47,7 @@ export class TargetSession extends EventEmitter {
   private reconnectAttempts = 0;
   private seq = 0;
   private lastFrame: StreamFramePayload | null = null;
+  private frameDirty = false;
   private lastEmitMs = 0;
   private minFrameIntervalMs = 100;
   private readonly autoReconnect: boolean;
@@ -68,8 +70,9 @@ export class TargetSession extends EventEmitter {
     return !this.closed && this.client !== null && this.client.isConnected();
   }
 
+  /** Latest published frame, or null when the screen changed while nobody was watching. */
   getLastFrame(): StreamFramePayload | null {
-    return this.lastFrame;
+    return this.frameDirty ? null : this.lastFrame;
   }
 
   private isKilledNow(): boolean {
@@ -111,6 +114,14 @@ export class TargetSession extends EventEmitter {
     this.connecting = attempt;
     try {
       await attempt;
+    } catch (err) {
+      if (this.connecting === attempt) {
+        this.connecting = null;
+      }
+      if (!this.closed && !this.isKilledNow()) {
+        this.scheduleReconnect(err instanceof Error ? err.message : String(err));
+      }
+      throw err;
     } finally {
       if (this.connecting === attempt) {
         this.connecting = null;
@@ -134,6 +145,7 @@ export class TargetSession extends EventEmitter {
     let client: RfbClient | null = null;
 
     try {
+      assertRfbTransportAllowed(this.target);
       let host = this.target.rfbHost;
       let port = this.target.rfbPort;
 
@@ -148,7 +160,7 @@ export class TargetSession extends EventEmitter {
       const password = passwordRef
         ? resolveSecret(passwordRef, `RFB password for ${this.target.id}`)
         : undefined;
-      const username = this.target.rfbUsername ?? this.target.sshUser ?? process.env["USER"];
+      const username = this.target.rfbUsername ?? this.target.sshUser ?? defaultLocalUsername();
 
       client = new RfbClient();
       await client.connect({
@@ -264,7 +276,9 @@ export class TargetSession extends EventEmitter {
           }
           if (update.rectCount > 0 || update.resized) {
             const now = Date.now();
-            if (now - this.lastEmitMs >= this.minFrameIntervalMs || update.resized) {
+            if (this.listenerCount("frame") === 0) {
+              this.frameDirty = true;
+            } else if (now - this.lastEmitMs >= this.minFrameIntervalMs || update.resized) {
               this.publishFrame(client.snapshot(), false);
             }
           }
@@ -293,6 +307,7 @@ export class TargetSession extends EventEmitter {
     const now = Date.now();
     if (!force && now - this.lastEmitMs < this.minFrameIntervalMs) return;
     this.lastEmitMs = now;
+    this.frameDirty = false;
     this.seq += 1;
     const payload: StreamFramePayload = {
       seq: this.seq,

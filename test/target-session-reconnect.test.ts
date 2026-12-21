@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { TargetConfigSchema } from "../src/config/schema.js";
 import { TargetSession, type ReconnectEvent } from "../src/runtime/target-session.js";
 
-function startMockRfbServer(port = 0): Promise<{
+function startMockRfbServer(port = 0, incrementalUpdates = 0): Promise<{
   server: Server;
   port: number;
   sockets: Set<Socket>;
@@ -56,7 +56,9 @@ function startMockRfbServer(port = 0): Promise<{
             if (buf.length < 10) return;
             const inc = buf[1] === 1;
             buf = buf.subarray(10);
-            if (!inc) {
+            const respond = !inc || incrementalUpdates > 0;
+            if (inc && respond) incrementalUpdates -= 1;
+            if (respond) {
               const hdr = Buffer.alloc(16);
               hdr[0] = 0;
               hdr.writeUInt16BE(1, 2);
@@ -157,5 +159,105 @@ describe("TargetSession exponential-backoff auto-reconnect", () => {
     // Explicit close (e.g. Kill Switch) must stop reconnecting permanently
     await session.close();
     expect(session.isActive()).toBe(false);
+  });
+
+  it("re-arms reconnect when the first connect fails and when manual input runs during backoff", async () => {
+    const probe = await startMockRfbServer(0);
+    const port = probe.port;
+    await probe.closeHard();
+
+    const target = TargetConfigSchema.parse({
+      id: "mac-first-connect",
+      mode: "local",
+      host: "127.0.0.1",
+      rfbHost: "127.0.0.1",
+      rfbPort: port,
+      rfbTunnelOverSsh: false,
+      rfbAllowInsecureAuth: true,
+    });
+    const session = new TargetSession(target, {
+      autoReconnect: true,
+      initialReconnectDelayMs: 300,
+      maxReconnectDelayMs: 600,
+    });
+    const reconnectEvents: ReconnectEvent[] = [];
+    session.on("reconnecting", (ev: ReconnectEvent) => reconnectEvents.push(ev));
+    const reconnected = new Promise<void>((r) => session.once("reconnected", () => r()));
+
+    await expect(session.ensureConnected()).rejects.toThrow();
+    expect(reconnectEvents).toHaveLength(1);
+
+    // Manual input during the backoff window clears the timer; a failure must re-arm it.
+    await expect(session.pointer(1, 1, 0)).rejects.toThrow();
+    expect(reconnectEvents).toHaveLength(2);
+
+    const srv = await startMockRfbServer(port);
+    activeClose = srv.closeHard;
+    await Promise.race([
+      reconnected,
+      new Promise((_, rej) => setTimeout(() => rej(new Error("Did not reconnect")), 4000)),
+    ]);
+    expect(session.isActive()).toBe(true);
+    await session.close();
+  });
+
+  it("skips frame encoding with no viewers and serves a fresh snapshot on demand", async () => {
+    const srv = await startMockRfbServer(0, 1);
+    activeClose = srv.closeHard;
+    const target = TargetConfigSchema.parse({
+      id: "mac-idle-viewers",
+      mode: "local",
+      host: "127.0.0.1",
+      rfbHost: "127.0.0.1",
+      rfbPort: srv.port,
+      rfbTunnelOverSsh: false,
+      rfbAllowInsecureAuth: true,
+    });
+    const session = new TargetSession(target, { autoReconnect: false });
+
+    await session.ensureConnected();
+    expect(session.getLastFrame()?.seq).toBe(1);
+
+    const deadline = Date.now() + 3000;
+    while (session.getLastFrame() !== null && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    // The incremental update arrived while nobody listened: no frame was published.
+    expect(session.getLastFrame()).toBeNull();
+
+    const fresh = await session.snapshotNow();
+    expect(fresh.seq).toBe(2);
+    expect(session.getLastFrame()?.seq).toBe(2);
+    await session.close();
+  });
+});
+
+describe("TargetSession RFB transport guard", () => {
+  it("refuses direct non-loopback RFB without plaintext opt-in before resolving secrets", async () => {
+    const target = TargetConfigSchema.parse({
+      id: "mac-lan",
+      mode: "local",
+      host: "10.0.0.5",
+      rfbHost: "10.0.0.5",
+      rfbTunnelOverSsh: false,
+      loginPasswordRef: { source: "env", varName: "T3NOKVM_TEST_UNSET_PASSWORD" },
+    });
+    const session = new TargetSession(target, { autoReconnect: false });
+    await expect(session.ensureConnected()).rejects.toThrow(/Refusing direct non-loopback RFB/);
+    await session.close();
+  });
+
+  it("refuses an SSH-tunneled RFB session when sshHostKeyStrict is false", async () => {
+    const target = TargetConfigSchema.parse({
+      id: "mac-loose-ssh",
+      mode: "ssh",
+      host: "10.0.0.5",
+      rfbHost: "127.0.0.1",
+      rfbTunnelOverSsh: true,
+      sshHostKeyStrict: false,
+    });
+    const session = new TargetSession(target, { autoReconnect: false });
+    await expect(session.ensureConnected()).rejects.toThrow(/sshHostKeyStrict=false/);
+    await session.close();
   });
 });

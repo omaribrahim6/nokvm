@@ -169,10 +169,22 @@ export function renderHtml(targetId: string): string {
       cursor: crosshair;
       user-select: none;
       -webkit-user-drag: none;
+      touch-action: none;
     }
     #canvasWrap:focus #screen { outline: 2px solid var(--accent); outline-offset: 2px; }
     #screen:not([src]), #screen[src] + .waiting, #canvasWrap:not(:focus) .capture { display: none; }
     .waiting { gap: 8px; color: var(--muted); }
+    #canvasWrap.offline #screen { opacity: 0.45; filter: grayscale(1); cursor: not-allowed; }
+    #canvasWrap.offline .waiting {
+      display: flex;
+      position: absolute;
+      padding: 8px 14px;
+      border-radius: 99px;
+      background: #111e;
+      border: 1px solid var(--line);
+      color: var(--text);
+    }
+    button[aria-busy="true"] { opacity: 0.6; cursor: progress; }
     .capture {
       position: absolute;
       bottom: 8px;
@@ -349,18 +361,18 @@ export function renderHtml(targetId: string): string {
       <span class="badge mono" id="streamState">connecting</span>
     </div>
     <div class="row group" role="group" aria-label="Mac controls">
-      <button title="Brokered Unlock" aria-label="Brokered Unlock" onclick="api('/api/unlock-session')">${icon("unlock")}<span>Unlock</span></button>
-      <button title="Heal pboard" aria-label="Heal pboard" onclick="api('/api/recover-pboard')">${icon("pulse")}<span>Heal pboard</span></button>
-      <button title="Unlock Keychain" aria-label="Unlock Keychain" onclick="api('/api/unlock-keychain')">${icon("key")}<span>Keychain</span></button>
+      <button title="Brokered Unlock" aria-label="Brokered Unlock" onclick="api('/api/unlock-session', {}, this)">${icon("unlock")}<span>Unlock</span></button>
+      <button title="Heal pboard" aria-label="Heal pboard" onclick="api('/api/recover-pboard', {}, this)">${icon("pulse")}<span>Heal pboard</span></button>
+      <button title="Unlock Keychain" aria-label="Unlock Keychain" onclick="api('/api/unlock-keychain', {}, this)">${icon("key")}<span>Keychain</span></button>
     </div>
     <div class="row access">
-      <button class="primary" title="Grant a 15-minute protected-prompt lease" onclick="api('/api/grant', { capabilities: ['protected-prompt'], minutes: 15 })">${icon("shield")}Grant Prompts 15m</button>
+      <button class="primary" title="Grant a 15-minute protected-prompt lease" onclick="api('/api/grant', { capabilities: ['protected-prompt'], minutes: 15 }, this)">${icon("shield")}Grant Prompts 15m</button>
       <div id="leaseBadge" class="badge" hidden>
         <span id="countdown" title="Next lease expiry"></span>
-        <button class="icon quiet" title="Revoke all leases" aria-label="Revoke all leases" onclick="api('/api/revoke')">${icon("revoke")}</button>
+        <button class="icon quiet" title="Revoke all leases" aria-label="Revoke all leases" onclick="api('/api/revoke', {}, this)">${icon("revoke")}</button>
       </div>
     </div>
-    <button id="killBtn" title="KILL SWITCH" aria-label="Kill switch" aria-pressed="false" onclick="toggleKill()">
+    <button id="killBtn" title="KILL SWITCH" aria-label="Kill switch" aria-pressed="false" onclick="toggleKill(this)">
       ${icon("stop")}<span id="killLabel">Kill Switch</span>
     </button>
     <button class="icon quiet" id="toggle" title="Toggle inspector" aria-label="Toggle inspector" aria-controls="inspector" aria-expanded="true" onclick="toggleInspector()">${icon("panel")}</button>
@@ -377,7 +389,7 @@ export function renderHtml(targetId: string): string {
         <div class="row compose">
           ${icon("keyboard")}
           <input id="textInput" aria-label="Send text to Mac" autocomplete="off" placeholder="Send text to Mac..." onkeydown="if(event.key==='Enter' && !event.isComposing) sendTypedText()" />
-          <button class="icon quiet" aria-label="Send text" title="Send text" onclick="sendTypedText()">${icon("send")}</button>
+          <button id="sendTextBtn" class="icon quiet" aria-label="Send text" title="Send text" onclick="sendTypedText()">${icon("send")}</button>
         </div>
         <div class="row keys">
           <button title="Command + Space" aria-label="Command + Space" onclick="sendKey('cmd+space')"><kbd>⌘Space</kbd></button>
@@ -385,7 +397,7 @@ export function renderHtml(targetId: string): string {
           <button title="Escape" aria-label="Escape" onclick="sendKey('escape')"><kbd>⎋</kbd></button>
           <button title="Tab" aria-label="Tab" onclick="sendKey('tab')"><kbd>⇥</kbd></button>
         </div>
-        <button class="quiet release" title="Release all held keys and mouse buttons" onclick="api('/api/release-inputs')">${icon("release")}Release</button>
+        <button class="quiet release" title="Release all held keys and mouse buttons" onclick="api('/api/release-inputs', {}, this)">${icon("release")}Release</button>
         <div id="toast" role="status"></div>
       </div>
     </div>
@@ -426,7 +438,7 @@ export function renderHtml(targetId: string): string {
         </div>
         <div class="row grant-controls">
           <input id="grantMinutes" class="grant-ttl mono" type="number" min="1" max="60" value="15" aria-label="Lease duration in minutes (max 60)" title="Lease duration in minutes (max 60)" />
-          <button onclick="grantSelected()">${icon("shield")}Grant Selected</button>
+          <button onclick="grantSelected(this)">${icon("shield")}Grant Selected</button>
         </div>
       </section>
       <section>
@@ -440,9 +452,9 @@ export function renderHtml(targetId: string): string {
       <section>
         <h2>Display &amp; Power</h2>
         <div class="row power">
-          <button title="Start 4K virtual display" onclick="api('/api/virtual-display', { action: 'start', width: 1920, height: 1080, hiDpi: true })">${icon("display")}4K Display</button>
-          <button title="Stop virtual display" onclick="api('/api/virtual-display', { action: 'stop' })">Stop</button>
-          <button onclick="api('/api/wol')">${icon("power")}Wake-on-LAN</button>
+          <button title="Start 4K virtual display" onclick="api('/api/virtual-display', { action: 'start', width: 1920, height: 1080, hiDpi: true }, this)">${icon("display")}4K Display</button>
+          <button title="Stop virtual display" onclick="api('/api/virtual-display', { action: 'stop' }, this)">Stop</button>
+          <button onclick="api('/api/wol', {}, this)">${icon("power")}Wake-on-LAN</button>
         </div>
       </section>
       <section>
@@ -461,6 +473,7 @@ export function renderHtml(targetId: string): string {
     let frameHeight = 0;
     let killed = false;
     let pointerMask = 0;
+    let live = false;
     let lastMoveSent = 0;
     let toastTimer;
     let stream;
@@ -479,7 +492,12 @@ export function renderHtml(targetId: string): string {
       toastTimer = setTimeout(() => { toast.textContent = ''; }, 3500);
     }
 
-    async function api(url, body = {}) {
+    async function api(url, body = {}, trigger) {
+      if (trigger) {
+        if (trigger.getAttribute('aria-busy') === 'true') return null;
+        trigger.setAttribute('aria-busy', 'true');
+        trigger.disabled = true;
+      }
       try {
         const res = await fetch(url, {
           method: 'POST',
@@ -489,6 +507,8 @@ export function renderHtml(targetId: string): string {
         const data = await res.json();
         if (!res.ok) {
           setToast(data.error || 'Request failed (' + res.status + ')', true);
+          refreshStatus();
+          return null;
         } else {
           if (data.message) setToast(data.message, data.ok === false);
           if (url === '/api/kill' || url === '/api/unkill') setKilled(url === '/api/kill');
@@ -500,18 +520,25 @@ export function renderHtml(targetId: string): string {
         return data;
       } catch {
         setToast('Could not reach the console.', true);
-        return {};
+        return null;
+      } finally {
+        if (trigger) {
+          trigger.removeAttribute('aria-busy');
+          trigger.disabled = false;
+        }
       }
     }
 
-    function showStream(state, live = false) {
+    function showStream(state, isLive = false) {
+      live = isLive;
+      wrap.classList.toggle('offline', !isLive);
       const label = byId('streamState');
       if (label.textContent !== state) {
         label.textContent = state;
         label.title = state;
       }
-      byId('statusDot').classList.toggle('ok', live);
-      if (!live) byId('waiting').textContent = state;
+      byId('statusDot').classList.toggle('ok', isLive);
+      if (!isLive) byId('waiting').textContent = state;
     }
 
     function connectStream() {
@@ -557,42 +584,55 @@ export function renderHtml(targetId: string): string {
     function toCoords(ev) {
       const rect = img.getBoundingClientRect();
       return {
-        x: Math.max(0, Math.round(((ev.clientX - rect.left) / rect.width) * frameWidth)),
-        y: Math.max(0, Math.round(((ev.clientY - rect.top) / rect.height) * frameHeight)),
+        x: Math.min(frameWidth - 1, Math.max(0, Math.round(((ev.clientX - rect.left) / rect.width) * frameWidth))),
+        y: Math.min(frameHeight - 1, Math.max(0, Math.round(((ev.clientY - rect.top) / rect.height) * frameHeight))),
       };
     }
 
-    function buttonBit(btn) {
-      if (btn === 0) return 1;
-      if (btn === 1) return 2;
-      if (btn === 2) return 4;
-      return 0;
+    function maskFromButtons(b) {
+      return (b & 1) | ((b & 4) >> 1) | ((b & 2) << 1);
     }
 
     img.addEventListener('contextmenu', (e) => e.preventDefault());
-    img.addEventListener('mousedown', (ev) => {
-      if (!frameWidth || !frameHeight) return;
+    function sendPointer(ev) {
+      const { x, y } = toCoords(ev);
+      fetch('/api/pointer', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ x, y, mask: pointerMask }) });
+    }
+    img.addEventListener('pointerdown', (ev) => {
+      if (!frameWidth || !frameHeight || !live) return;
       ev.preventDefault();
+      img.setPointerCapture(ev.pointerId);
       wrap.focus();
-      pointerMask |= buttonBit(ev.button);
-      const { x, y } = toCoords(ev);
-      fetch('/api/pointer', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ x, y, mask: pointerMask }) });
+      pointerMask = maskFromButtons(ev.buttons);
+      sendPointer(ev);
     });
-    window.addEventListener('mouseup', (ev) => {
+    img.addEventListener('pointerup', (ev) => {
       if (pointerMask === 0 || !frameWidth) return;
-      pointerMask &= ~buttonBit(ev.button);
-      const { x, y } = toCoords(ev);
-      fetch('/api/pointer', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ x, y, mask: pointerMask }) });
+      pointerMask = maskFromButtons(ev.buttons);
+      sendPointer(ev);
     });
-    img.addEventListener('mousemove', (ev) => {
-      if (!frameWidth || (pointerMask === 0 && Date.now() - lastMoveSent < 120)) return;
+    img.addEventListener('pointercancel', () => {
+      if (pointerMask !== 0) releaseInputs();
+    });
+    img.addEventListener('lostpointercapture', () => {
+      if (pointerMask !== 0) releaseInputs();
+    });
+    img.addEventListener('pointermove', (ev) => {
+      if (!frameWidth || !live) return;
+      const mask = maskFromButtons(ev.buttons);
+      if (mask !== pointerMask) {
+        pointerMask = mask;
+        lastMoveSent = Date.now();
+        sendPointer(ev);
+        return;
+      }
+      if (pointerMask === 0 && Date.now() - lastMoveSent < 120) return;
       if (Date.now() - lastMoveSent < 40) return;
       lastMoveSent = Date.now();
-      const { x, y } = toCoords(ev);
-      fetch('/api/pointer', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ x, y, mask: pointerMask }) });
+      sendPointer(ev);
     });
     img.addEventListener('wheel', (ev) => {
-      if (!frameWidth) return;
+      if (!frameWidth || !live) return;
       ev.preventDefault();
       const { x, y } = toCoords(ev);
       const deltaY = ev.deltaY > 0 ? 3 : -3;
@@ -601,6 +641,7 @@ export function renderHtml(targetId: string): string {
 
     wrap.addEventListener('keydown', (ev) => {
       ev.preventDefault();
+      if (!live) return;
       fetch('/api/key-raw', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: ev.key, down: true }) });
     });
     wrap.addEventListener('keyup', (ev) => {
@@ -633,7 +674,7 @@ export function renderHtml(targetId: string): string {
 
     async function pullClip() {
       const data = await api('/api/clipboard/pull');
-      if (data.text !== undefined) byId('clipBox').value = data.text;
+      if (data && data.text !== undefined) byId('clipBox').value = data.text;
     }
     async function pushClip() {
       const text = byId('clipBox').value;
@@ -722,12 +763,11 @@ export function renderHtml(targetId: string): string {
       const el = byId('textInput');
       const text = el.value;
       if (!text) return;
-      el.value = '';
-      await api('/api/type', { text, pressEnter: false });
+      if ((await api('/api/type', { text, pressEnter: false }, byId('sendTextBtn'))) && el.value === text) el.value = '';
     }
     async function sendKey(shortcut) { await api('/api/key', { shortcut }); }
-    async function toggleKill() { await api(killed ? '/api/unkill' : '/api/kill'); }
-    async function grantSelected() {
+    async function toggleKill(trigger) { await api(killed ? '/api/unkill' : '/api/kill', {}, trigger); }
+    async function grantSelected(trigger) {
       const checked = [...document.querySelectorAll('#capGrid input[name="cap"]:checked')].map(el => el.value);
       if (!checked.length) {
         setToast('Select at least one capability to grant.', true);
@@ -735,7 +775,7 @@ export function renderHtml(targetId: string): string {
       }
       const mins = Math.max(1, Math.min(60, Number(byId('grantMinutes').value || 15)));
       byId('grantMinutes').value = String(mins);
-      await api('/api/grant', { capabilities: checked, minutes: mins });
+      await api('/api/grant', { capabilities: checked, minutes: mins }, trigger);
     }
 
     connectStream();

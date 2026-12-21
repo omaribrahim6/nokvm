@@ -73,6 +73,27 @@ file_uid() {
   fi
 }
 
+file_mode() {
+  local target="$1"
+  if stat -c %a "${target}" >/dev/null 2>&1; then
+    stat -c %a "${target}"
+  else
+    stat -f %Lp "${target}"
+  fi
+}
+
+assert_mode_clear_if_present() {
+  local target="$1" forbidden="$2" fix="$3"
+  if [ -e "${target}" ]; then
+    local mode
+    mode="$(file_mode "${target}")"
+    if [ $(( 8#${mode} & 8#${forbidden} )) -ne 0 ]; then
+      echo "Error: ${target} has mode 0${mode}; ${fix}" >&2
+      exit 1
+    fi
+  fi
+}
+
 assert_root_owned_if_present() {
   local target="$1"
   if [ -e "${target}" ]; then
@@ -110,10 +131,15 @@ POLICY_FILE="${STATE_DIR}/policy.json"
 LEASES_FILE="${STATE_DIR}/leases.json"
 KILL_FILE="${STATE_DIR}/KILL"
 
-for target in "${KEY_FILE}" "${PUB_FILE}" "${POLICY_FILE}" "${LEASES_FILE}" "${KILL_FILE}"; do
+for target in "${KEY_FILE}" "${PUB_FILE}" "${POLICY_FILE}" "${LEASES_FILE}" "${KILL_FILE}" \
+  "${STATE_DIR}/owner-auth.token" "${STATE_DIR}/audit.jsonl"; do
   reject_symlink_file "${target}"
   assert_root_owned_if_present "${target}"
 done
+assert_mode_clear_if_present "${STATE_DIR}/owner-auth.token" 077 \
+  "it must not be group/world accessible. Run chmod 0400 on it and rotate the token, since it may have been read."
+assert_mode_clear_if_present "${STATE_DIR}/audit.jsonl" 022 \
+  "it must not be group/world writable. Run chmod 0644 on it and review it for tampering."
 
 if [ ! -e "${KEY_FILE}" ]; then
   echo "==> Generating Ed25519 keypair with /usr/bin/openssl (${KEY_FILE} 0400, ${PUB_FILE} 0644)..."

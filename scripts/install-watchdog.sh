@@ -8,6 +8,11 @@ unset BASH_ENV ENV CDPATH
 # monitors pboard every 2s (restarting it automatically if hung) and optionally
 # maintains a persistent 4K HiDPI virtual display.
 
+if [ "$(uname -s)" != "Darwin" ]; then
+  echo "Error: install-watchdog.sh runs on the target Mac, not on the controller." >&2
+  exit 1
+fi
+
 if [ "$EUID" -eq 0 ]; then
   echo "Error: install-watchdog.sh must run as the desktop user, not root." >&2
   exit 1
@@ -20,8 +25,13 @@ UID_NUM="$(id -u)"
 PLIST="$HOME/Library/LaunchAgents/com.t3nokvm.watchdog.plist"
 PYTHON="/usr/bin/python3"
 
-if [ ! -x "$PYTHON" ]; then
-  echo "Error: $PYTHON is required to generate the LaunchAgent plist." >&2
+if ! xcode-select -p >/dev/null 2>&1 || [ ! -x "$PYTHON" ]; then
+  echo "Error: Xcode Command Line Tools are required (they provide $PYTHON and the t3nokvm-macos helper)." >&2
+  echo "       Install them with: xcode-select --install" >&2
+  exit 1
+fi
+if [ ! -x "$HELPER_INPUT" ]; then
+  echo "Error: helper $HELPER_INPUT is not installed. Run scripts/setup-macos-host.sh first." >&2
   exit 1
 fi
 

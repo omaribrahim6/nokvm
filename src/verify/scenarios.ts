@@ -1,3 +1,5 @@
+import type { Capability } from "../security/policy.js";
+
 export type VerificationStatus = "pass" | "fail" | "blocked" | "skipped";
 
 export interface VerificationScenario {
@@ -132,4 +134,22 @@ export function resolveVerificationScenarioIds(requested?: string[]): string[] {
   }
 
   return Array.from(new Set(requested));
+}
+
+/** Every owner capability a verification run needs, enforced identically by MCP and CLI. */
+export function requiredVerifyCapabilities(
+  scenarioIds: string[],
+  includeDestructive: boolean,
+  hasLoginPasswordRef: boolean,
+): Capability[] {
+  const caps: Capability[] = ["protected-prompt"];
+  if (scenarioIds.includes("virtual-display-headless")) caps.push("virtual-display");
+  if (includeDestructive && scenarioIds.includes("pboard-hang-immunity-and-recovery")) {
+    caps.push("service-recovery");
+  }
+  if (includeDestructive && hasLoginPasswordRef) {
+    if (scenarioIds.includes("keychain-status-unlock-and-hardening")) caps.push("keychain");
+    if (scenarioIds.includes("lock-screen-capture-and-unlock")) caps.push("unlock-session");
+  }
+  return caps;
 }

@@ -1,3 +1,4 @@
+import { userInfo } from "node:os";
 import type { TargetConfig } from "../config/schema.js";
 import { RfbClient } from "../rfb/client.js";
 import { resolveSecret } from "../security/secrets.js";
@@ -27,21 +28,54 @@ function isLoopbackRfbHost(host: string): boolean {
   return octets[0] === 127;
 }
 
+/** Local OS username, used only when a target has no explicit sshUser/rfbUsername. */
+export function defaultLocalUsername(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const fromEnv = env["USER"] ?? env["USERNAME"];
+  if (fromEnv) return fromEnv;
+  try {
+    return userInfo().username || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Refuses RFB transports that would expose credentials: direct non-loopback RFB without an
+ * explicit plaintext opt-in, or an SSH tunnel without strict host key checking.
+ */
+export function assertRfbTransportAllowed(target: TargetConfig): void {
+  const usesTunnel = target.mode === "ssh" && Boolean(target.rfbTunnelOverSsh);
+  if (!usesTunnel && target.rfbAllowPlaintextLan !== true && !isLoopbackRfbHost(target.rfbHost)) {
+    throw new Error(
+      `Refusing direct non-loopback RFB connection to "${target.rfbHost}" for target "${target.id}" with rfbTunnelOverSsh disabled. Enable the SSH tunnel or explicitly set rfbAllowPlaintextLan: true.`,
+    );
+  }
+  if (usesTunnel && target.sshHostKeyStrict === false) {
+    throw new Error(
+      `Refusing to send RFB credentials over an SSH tunnel for target "${target.id}" with sshHostKeyStrict=false. Set sshHostKeyStrict: true first.`,
+    );
+  }
+}
+
 export class TargetExecutor {
   constructor(public readonly target: TargetConfig) {}
 
   async execShell(
     script: string,
-    options: { stdin?: string; timeoutMs?: number; nonLogin?: boolean } = {},
+    options: { stdin?: string; timeoutMs?: number; nonLogin?: boolean; maxOutputBytes?: number } = {},
   ): Promise<ExecResult> {
     const shellFlag = options.nonLogin ? "-c" : "-lc";
-    const commandOptions = { stdin: options.stdin, timeoutMs: options.timeoutMs };
+    const commandOptions = {
+      stdin: options.stdin,
+      timeoutMs: options.timeoutMs,
+      maxOutputBytes: options.maxOutputBytes,
+    };
     if (this.target.mode === "ssh") {
       return runSshCommand(this.target, `sh ${shellFlag} ${shellQuote(script)}`, commandOptions);
     }
-    if (process.platform === "win32") {
+    if (process.platform !== "darwin") {
       throw new Error(
-        `Target "${this.target.id}" is configured as mode="local" on Windows. Set mode="ssh" pointing to a macOS host to run macOS commands remotely.`,
+        `Target "${this.target.id}" is mode="local" but this controller is ${process.platform}, not macOS. Point it at your Mac with: t3nokvm init --target ${this.target.id} --host <mac-ip> --user <mac-user>`,
       );
     }
     return runCommand("/bin/sh", [shellFlag, script], commandOptions);
@@ -52,21 +86,8 @@ export class TargetExecutor {
     const client = new RfbClient();
 
     try {
+      assertRfbTransportAllowed(this.target);
       const usesTunnel = this.target.mode === "ssh" && Boolean(this.target.rfbTunnelOverSsh);
-      if (
-        !usesTunnel &&
-        this.target.rfbAllowPlaintextLan !== true &&
-        !isLoopbackRfbHost(this.target.rfbHost)
-      ) {
-        throw new Error(
-          `Refusing direct non-loopback RFB connection to "${this.target.rfbHost}" for target "${this.target.id}" with rfbTunnelOverSsh disabled. Enable the SSH tunnel or explicitly set rfbAllowPlaintextLan: true.`,
-        );
-      }
-      if (usesTunnel && this.target.sshHostKeyStrict === false) {
-        throw new Error(
-          `Refusing to send RFB credentials over an SSH tunnel for target "${this.target.id}" with sshHostKeyStrict=false. Set sshHostKeyStrict: true first.`,
-        );
-      }
 
       let host = this.target.rfbHost;
       let port = this.target.rfbPort;
@@ -82,10 +103,7 @@ export class TargetExecutor {
         ? resolveSecret(passwordRef, `RFB/Screen Sharing password for ${this.target.id}`)
         : undefined;
 
-      const username =
-        this.target.rfbUsername ??
-        this.target.sshUser ??
-        process.env["USER"];
+      const username = this.target.rfbUsername ?? this.target.sshUser ?? defaultLocalUsername();
 
       await client.connect({
         host,

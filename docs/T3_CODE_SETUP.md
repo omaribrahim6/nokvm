@@ -25,17 +25,16 @@ On the MacBook / Mac mini you want to manage:
 
 ## Step 2: Configure `t3nokvm` on Your T3 Code Host
 
-Build `t3nokvm` once:
+Build and link `t3nokvm` once (`npm ci` builds `dist/`, `npm link` puts `t3nokvm` on your PATH; without the link, use `node dist/cli.js` in place of `t3nokvm`):
 
 ```bash
-npm install
-npm run build
+npm ci && npm link
 ```
 
 Initialize your target Mac profile (example for a MacBook reachable over LAN or Tailscale):
 
 ```bash
-node dist/cli.js init \
+t3nokvm init \
   --target macbook \
   --host 192.168.1.42 \
   --user yourmacuser \
@@ -47,10 +46,10 @@ By default, `init` enables strict SSH host key verification (`sshHostKeyStrict: 
 Store your login password in macOS Keychain (recommended on macOS):
 
 ```bash
-security add-generic-password -s t3nokvm -a yourmacuser -w
+security add-generic-password -U -s t3nokvm -a yourmacuser -w
 ```
 
-Or on Linux/Windows, create the secret file with hidden stdin input so the password never appears in shell history or process arguments (run this in an interactive terminal, and restrict the file with ACLs on Windows):
+Or on Linux, create the secret file with hidden stdin input so the password never appears in shell history or process arguments (run this in an interactive terminal):
 
 ```bash
 umask 077
@@ -61,10 +60,19 @@ unset T3_SECRET
 chmod 0600 ~/.config/t3nokvm/macbook.secret
 ```
 
+On Windows, use PowerShell with hidden input, then restrict the file to your account (`init` prints this recipe with your exact path):
+
+```powershell
+$p = "$HOME\.config\t3nokvm\macbook.secret"
+$pw = Read-Host -AsSecureString 'Mac password'
+[IO.File]::WriteAllText($p, [Net.NetworkCredential]::new('', $pw).Password)
+icacls $p /inheritance:r /grant:r "$($env:USERNAME):R"
+```
+
 Verify connectivity, host health, and secret safety:
 
 ```bash
-node dist/cli.js doctor --target macbook
+t3nokvm doctor --target macbook
 ```
 
 ---
@@ -74,10 +82,10 @@ node dist/cli.js doctor --target macbook
 Print the exact T3 Code MCP server registration payload:
 
 ```bash
-node dist/cli.js print-t3-config
+t3nokvm print-t3-config
 ```
 
-In T3 Code, register it via `t3_mcp_server_update` (or your T3 Code MCP settings UI). `print-t3-config` intentionally omits password environment variables so secrets stay in macOS Keychain or a `0600` secret file instead of process environments shared with agents:
+In T3 Code, register it via `t3_mcp_server_update` (or your T3 Code MCP settings UI). `print-t3-config` intentionally omits password environment variables so secrets stay in macOS Keychain or a `0600` secret file instead of process environments shared with agents. Sample output (your path will differ):
 
 ```json
 {
@@ -97,7 +105,7 @@ In T3 Code, register it via `t3_mcp_server_update` (or your T3 Code MCP settings
 Launch the built-in zero-dependency web console from an interactive terminal to view and click the Mac screen directly inside T3 Code's preview panel, grant scoped per-capability leases, heal `pboard`, and engage the instant Kill Switch:
 
 ```bash
-node dist/cli.js ui --target macbook --port 4777
+t3nokvm ui --target macbook --port 4777
 ```
 
 The console binds to loopback (`127.0.0.1`, `::1`, or `localhost`) by default and refuses plain HTTP on non-loopback interfaces unless `--unsafe-allow-non-loopback` is explicitly passed. To reach the console remotely from another workstation or phone, tunnel over SSH or publish over HTTPS via Tailscale Serve:
@@ -125,14 +133,14 @@ In the default `owner-approved` policy mode:
 
 ```bash
 # Allow scoped protected-prompt & unlock actions on "macbook" for 15 minutes (max TTL: 60m; wildcard capabilities and target "*" are rejected)
-node dist/cli.js grant --target macbook --cap protected-prompt,unlock-session --minutes 15 --reason "Xcode build session"
+t3nokvm grant --target macbook --cap protected-prompt,unlock-session --minutes 15 --reason "Xcode build session"
 
 # Revoke all active leases immediately
-node dist/cli.js revoke
+t3nokvm revoke
 
 # Emergency kill switch (blocks ALL MCP/CLI/UI actions, including observe, and writes the root-owned system KILL when permitted)
-node dist/cli.js kill --reason "Manual takeover"
-node dist/cli.js unkill
+t3nokvm kill --reason "Manual takeover"
+t3nokvm unkill
 ```
 
 ---
@@ -140,7 +148,7 @@ node dist/cli.js unkill
 ## Step 6: Run Empirical Verification on Your MacBook
 
 ```bash
-node dist/cli.js verify --target macbook --out ./verify-reports/macbook
+t3nokvm verify --target macbook --out ./verify-reports/macbook
 ```
 
 Add `--include-destructive` to also run the live Lock Screen suspend + brokered unlock, `pboard` hang, and Keychain lock/unlock tests. Inspect `./verify-reports/macbook/report.md` and `report.json` for full evidence and before/after PNG artifacts.

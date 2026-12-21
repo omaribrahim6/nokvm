@@ -3,6 +3,10 @@
   "version": "0.3.0",
   "description": "Software-based alternative to hardware KVMs for macOS AI agents with native T3 Code MCP integration.",
   "license": "MIT",
+  "homepage": "https://github.com/omaribrahim6/t3nokvm#readme",
+  "bugs": {
+    "url": "https://github.com/omaribrahim6/t3nokvm/issues"
+  },
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -17,11 +21,13 @@
     "docs",
     "README.md",
     "LICENSE",
-    "SECURITY.md"
+    "SECURITY.md",
+    "CHANGELOG.md"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc -p tsconfig.test.json",
+    "prepare": "npm run build",
     "test": "vitest run",
     "test:watch": "vitest",
     "start:mcp": "node dist/cli.js mcp"

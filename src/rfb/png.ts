@@ -58,7 +58,7 @@ export function encodeRgbaToPng(
     rawScanlines.set(rgba.subarray(srcStart, srcStart + stride), destRow + 1);
   }
 
-  const compressed = deflateSync(rawScanlines, { level: 6 });
+  const compressed = deflateSync(rawScanlines, { level: 3 });
 
   return Buffer.concat([
     PNG_SIGNATURE,
@@ -66,4 +66,54 @@ export function encodeRgbaToPng(
     makeChunk("IDAT", compressed),
     makeChunk("IEND", Buffer.alloc(0)),
   ]);
+}
+
+/** Area-average downscale of an RGBA buffer to any smaller size. */
+export function downscaleRgba(
+  rgba: Uint8Array,
+  width: number,
+  height: number,
+  outWidth: number,
+  outHeight: number,
+): Buffer {
+  if (rgba.length !== width * height * 4) {
+    throw new Error(`RGBA buffer size mismatch: expected ${width * height * 4}, got ${rgba.length}`);
+  }
+  if (!Number.isInteger(outWidth) || !Number.isInteger(outHeight) || outWidth < 1 || outHeight < 1) {
+    throw new Error(`Invalid downscale target ${outWidth}x${outHeight}`);
+  }
+  if (outWidth > width || outHeight > height) {
+    throw new Error(`Downscale target ${outWidth}x${outHeight} exceeds source ${width}x${height}`);
+  }
+  const out = Buffer.alloc(outWidth * outHeight * 4);
+  const scaleX = width / outWidth;
+  const scaleY = height / outHeight;
+  for (let oy = 0; oy < outHeight; oy++) {
+    const y0 = Math.floor(oy * scaleY);
+    const y1 = Math.max(y0 + 1, Math.floor((oy + 1) * scaleY));
+    for (let ox = 0; ox < outWidth; ox++) {
+      const x0 = Math.floor(ox * scaleX);
+      const x1 = Math.max(x0 + 1, Math.floor((ox + 1) * scaleX));
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let a = 0;
+      for (let y = y0; y < y1; y++) {
+        let i = (y * width + x0) * 4;
+        for (let x = x0; x < x1; x++, i += 4) {
+          r += rgba[i]!;
+          g += rgba[i + 1]!;
+          b += rgba[i + 2]!;
+          a += rgba[i + 3]!;
+        }
+      }
+      const count = (y1 - y0) * (x1 - x0);
+      const o = (oy * outWidth + ox) * 4;
+      out[o] = Math.round(r / count);
+      out[o + 1] = Math.round(g / count);
+      out[o + 2] = Math.round(b / count);
+      out[o + 3] = Math.round(a / count);
+    }
+  }
+  return out;
 }

@@ -6,6 +6,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { isIPv6 } from "node:net";
 import { dirname, join } from "node:path";
 import { getStateDir } from "../config/store.js";
 import type { PowerPlugConfig } from "../config/schema.js";
@@ -44,18 +45,38 @@ function validatePlugUrl(raw: string): URL {
       ? rawHostname.slice(1, -1)
       : rawHostname;
   const host = unbracketed.replace(/\.$/, "");
-  if (
-    host === "metadata.google.internal" ||
-    host === "169.254.169.254" ||
-    host.startsWith("169.254.") ||
-    host === "fe80:" ||
-    host.startsWith("fe80:") ||
-    host === "0.0.0.0" ||
-    host === "::"
-  ) {
+  const embeddedIpv4 = decodeEmbeddedIpv4(host);
+  if (isBlockedPlugHost(host) || (embeddedIpv4 !== null && isBlockedPlugHost(embeddedIpv4))) {
     throw new Error(`Power plug URL host "${host}" is blocked.`);
   }
   return parsed;
+}
+
+function isBlockedPlugHost(host: string): boolean {
+  return (
+    host === "metadata.google.internal" ||
+    host.startsWith("169.254.") ||
+    isIpv6LinkLocal(host) ||
+    host === "0.0.0.0" ||
+    host === "::"
+  );
+}
+
+/** fe80::/10, i.e. first hextet fe80 through febf. */
+function isIpv6LinkLocal(host: string): boolean {
+  if (!isIPv6(host)) return false;
+  const firstHextet = host.split(":")[0];
+  if (!firstHextet) return false;
+  return (Number.parseInt(firstHextet, 16) & 0xffc0) === 0xfe80;
+}
+
+/** Decodes IPv4-mapped (::ffff:a.b.c.d) and IPv4-compatible (::a.b.c.d) IPv6 hosts, as WHATWG URL normalizes them to hex. */
+function decodeEmbeddedIpv4(host: string): string | null {
+  const match = /^::(?:ffff:)?([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(host);
+  if (!match) return null;
+  const high = Number.parseInt(match[1]!, 16);
+  const low = Number.parseInt(match[2]!, 16);
+  return `${high >> 8}.${high & 0xff}.${low >> 8}.${low & 0xff}`;
 }
 
 function cooldownFilePath(): string {

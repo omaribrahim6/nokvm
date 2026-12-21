@@ -2,6 +2,49 @@
 
 All notable changes to `t3nokvm` will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- **Shared input guard (`src/security/input-guard.ts`)**: CLI `click`/`type`/`key`/`scroll` now run the same fail-closed protected-prompt and AX secure-field escalation as MCP tools, instead of a weaker CLI-only check.
+- **`verify` capabilities**: CLI and `mac_verify_prompts` require every capability the selected scenarios use (`virtual-display`, `service-recovery`, `keychain`, `unlock-session`), not only `protected-prompt`.
+- **Plaintext RFB guard on the streaming path**: `TargetSession` refuses non-loopback direct RFB without `rfbAllowPlaintextLan` and tunnels with `sshHostKeyStrict: false`, matching one-shot commands.
+- **Reconnect after a failed first connect**: a failed initial or manual connect now re-arms exponential-backoff reconnect instead of leaving the Web KVM stuck offline.
+- **Screenshot coordinates**: `mac_screenshot` returns a logical-size image by default so image pixels match `mac_click` coordinates; `fullResolution: true` returns framebuffer pixels and reports `imageCoordinateSpace`. `mac_move` and `mac_scroll` accept `coordinateSpace`. SCK captures report correct logical size and pick the main display.
+- **IPv6-embedded SSRF**: smart-plug URLs such as `http://[::ffff:a9fe:a9fe]/` and `http://[::169.254.169.254]/` are rejected like their IPv4 forms.
+- **System policy and secret files**: `/var/db/t3nokvm/policy.json` and secret files are opened with `O_NOFOLLOW|O_NONBLOCK` and checked with `fstat`, closing a symlink and FIFO race. The owner boundary installer preflights `owner-auth.token` and `audit.jsonl`.
+- **Resource caps**: `runCommand` output is capped at 4 MiB and SSH tunnel stderr at 8 KiB; MCP `mac_type` text is capped at 4096 characters and `mac_scroll` delta at +/-50.
+- **Verify artifacts**: report files are created exclusively (`wx`), probe processes are always cleaned up, and Markdown table cells are escaped.
+- **Web KVM console**: pointer events with capture (touch and pen work), clamped coordinates, an offline overlay that blocks input, busy state on buttons, and no lost typed text on failure. Frames are not PNG-encoded when nobody is watching.
+- **Faster frames**: row-copy `blitRaw`, in-place `copyRect`, and PNG deflate level 3.
+- **Windows controllers**: `init` defaults the Mac user from `USERNAME` and prints a PowerShell secret recipe, `mode: "local"` explains how to point at a Mac, and pre-boot FileVault unlock reports that it needs a POSIX controller.
+- **Swift helper**: Keychain password bytes are zeroed on the oversize path.
+
+### Added
+- `t3nokvm --version`, `-h` help, and a human-readable `doctor` checklist (`--json` keeps the full report).
+- `doctor` explains SSH failures (Remote Login, `known_hosts`) instead of reporting an unreachable RFB port.
+- Host scripts check for macOS, Xcode Command Line Tools and `python3` up front with `xcode-select --install` hints.
+- `tsconfig.test.json` so `npm run typecheck` covers `test/`; CI adds `windows-latest`, a CLI smoke test, `npm pack --dry-run`, read-only permissions and concurrency.
+- Web KVM console screenshot in the README.
+
+## [0.3.0] - 2026-12-20
+
+### Security
+- **Apple DH validation**: RFB Type 30 rejects degenerate Diffie-Hellman parameters and public keys.
+- **RFB DoS caps**: bounded framebuffer dimensions and pixel counts, rectangles per update, buffered bytes, and field lengths.
+- **SSH and shell quoting**: remote commands and paths are quoted consistently, and FileVault unlock requires strict host keys.
+- **Secret files**: file secrets must be regular, owner-only, and not symlinks; size is bounded.
+- **Power SSRF**: smart-plug URLs are validated against metadata, link-local and unspecified addresses; Wake-on-LAN input is validated.
+- **Web Console**: Host and Origin checks, a strict Content-Security-Policy, request body caps, and live stream teardown on Kill Switch.
+- **AX secure-field escalation**: typing into a secure text field of a protected auth process requires an elevated lease.
+- **System policy lock**: a root-owned `/var/db/t3nokvm/policy.json` pins policy mode and key, lease, audit and kill paths; lease reads close a TOCTOU window, and the CLI enforces `PolicyEngine` for every command.
+- **Swift helper**: verifies Apple `SecCode` identity for prompt and focus inspection, and hardens the VHID client and install scripts.
+
+### Fixed
+- Swift helper builds on SwiftPM by replacing the unavailable `PROC_PIDPATHINFO_MAXSIZE` macro with `4 * Int(MAXPATHLEN)`.
+
+### Tests
+- Pen-test regression suite (`test/deep-pentest-regressions.test.ts`) covering the fixes above.
+
 ## [0.2.1] - 2026-12-20
 
 ### Added

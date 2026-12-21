@@ -12,7 +12,10 @@ struct ScreenshotPayload: Codable {
 enum ScreenCaptureHelper {
     static func captureMainDisplayBase64() async throws -> ScreenshotPayload {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        guard let display = content.displays.first else {
+        let mainDisplayID = CGMainDisplayID()
+        guard let display = content.displays.first(where: { $0.displayID == mainDisplayID })
+            ?? content.displays.first
+        else {
             throw NSError(
                 domain: "t3nokvm.screencapture",
                 code: 1,
