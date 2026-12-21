@@ -1,5 +1,5 @@
 import type { BackendType } from "../config/schema.js";
-import { downscaleRgba, encodeRgbaToPng } from "../rfb/png.js";
+import { downscaleRgba, encodeRgbaToPngAsync } from "../rfb/png.js";
 import { resolveSecret } from "../security/secrets.js";
 import { shellQuote, type TargetExecutor } from "../transport/target.js";
 import { inspectMacHealth, type MacHealthReport } from "./health.js";
@@ -167,17 +167,55 @@ export async function captureScreenshot(
   }
 
   return exec.withRfb(async (client) => {
-    const frame = await client.captureFrame(15000);
+    const canCaptureRaw =
+      downscaleToLogical &&
+      logical !== null &&
+      logical.width < client.width &&
+      logical.height < client.height &&
+      typeof client.captureRawFrame === "function";
+
+    if (canCaptureRaw) {
+      const raw = await client.captureRawFrame(15000);
+      const shrink = logical.width < raw.width && logical.height < raw.height;
+      const png = shrink
+        ? await encodeRgbaToPngAsync(
+            downscaleRgba(raw.rgba, raw.width, raw.height, logical.width, logical.height),
+            logical.width,
+            logical.height,
+            { opaque: true },
+          )
+        : await encodeRgbaToPngAsync(raw.rgba, raw.width, raw.height, { opaque: true });
+      return {
+        backendUsed: "rfb",
+        width: shrink ? logical.width : raw.width,
+        height: shrink ? logical.height : raw.height,
+        imageCoordinateSpace: shrink ? "logical" : "framebuffer",
+        framebufferWidth: raw.width,
+        framebufferHeight: raw.height,
+        logicalWidth: logical.width,
+        logicalHeight: logical.height,
+        scaleFactor: scaleFactorFor(raw.width),
+        pngBase64: png.toString("base64"),
+        byteLength: png.length,
+        desktopName: raw.desktopName,
+      };
+    }
+
+    const frame =
+      typeof client.captureFrameAsync === "function"
+        ? await client.captureFrameAsync(15000)
+        : await client.captureFrame(15000);
     const shrink =
       downscaleToLogical &&
       logical !== null &&
       logical.width < frame.width &&
       logical.height < frame.height;
     const png = shrink
-      ? encodeRgbaToPng(
+      ? await encodeRgbaToPngAsync(
           downscaleRgba(frame.rgba, frame.width, frame.height, logical.width, logical.height),
           logical.width,
           logical.height,
+          { opaque: true },
         )
       : frame.png;
     return {
