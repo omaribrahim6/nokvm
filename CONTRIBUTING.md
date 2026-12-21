@@ -5,10 +5,11 @@ Contributions are welcome, especially empirical macOS verification reports acros
 ## Development Setup
 
 ```bash
-npm install
-npm run typecheck
+npm ci
+npm run typecheck   # src and test/ (tsconfig.test.json)
 npm test
 npm run build
+npm link            # optional: puts `t3nokvm` on your PATH; otherwise use `node dist/cli.js`
 ```
 
 ## Building the Native macOS Swift Helper

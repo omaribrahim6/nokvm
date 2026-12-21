@@ -19,8 +19,8 @@ Use the `t3nokvm` MCP server whenever a task on a macOS machine stalls on a syst
    - Whether `screenLocked` is `true` -> call `mac_unlock_session`.
    - Whether a protected prompt (`SecurityAgent`, `UserNotificationCenter`, `CoreServicesUIAgent`, `CoreAuthUI`, Keychain) is open.
 2. Call `mac_screenshot` to view the dialog and confirm button coordinates.
-   - `mac_screenshot` reports both `logicalWidth`/`logicalHeight` (1x Quartz points) and `width`/`height` (2x Retina framebuffer pixels).
-   - `mac_click` defaults to `coordinateSpace: "logical"` and auto-scales to Retina RFB pixels automatically; pass `coordinateSpace: "framebuffer"` when clicking directly from raw PNG pixel coordinates.
+   - By default the image is downscaled to logical size (`imageCoordinateSpace: "logical"`), so image pixels are exactly the coordinates `mac_click`, `mac_move` and `mac_scroll` expect.
+   - Pass `fullResolution: true` only when you need Retina detail; the image is then in framebuffer pixels (`imageCoordinateSpace: "framebuffer"`, size in `framebufferWidth`/`framebufferHeight`), so pass `coordinateSpace: "framebuffer"` to `mac_click`, `mac_move` and `mac_scroll` when using coordinates read from it.
 3. For password-protected dialogs (`SecurityAgent`, Lock Screen, Keychain Access password prompt, Privacy & Security "Use Password..." sheet):
    - If a Touch ID sheet shows **"Use Password..."**, send `mac_key` (`shortcut: "return"`) or click **"Use Password..."** first.
    - Then call `mac_unlock_session` (which enforces a built-in safety guard: it refuses to type unless the screen is locked or focus is a secure text field owned by a `SecCode`-verified Apple system auth process).
