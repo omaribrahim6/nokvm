@@ -20,6 +20,7 @@ export interface MacHealthReport {
 export async function inspectMacHealth(exec: TargetExecutor): Promise<MacHealthReport> {
   const helperPath = exec.target.macosHelperPath ?? "/usr/local/bin/t3nokvm-macos";
   const vhidPath = exec.target.vhidHelperPath ?? "/usr/local/bin/t3nokvm-vhid";
+  const rfbPort = Math.trunc(exec.target.rfbPort);
 
   const script = [
     'echo "HOST=$(scutil --get ComputerName 2>/dev/null || hostname)"',
@@ -27,7 +28,7 @@ export async function inspectMacHealth(exec: TargetExecutor): Promise<MacHealthR
     'echo "ARCH=$(uname -m)"',
     'echo "CONSOLE_USER=$(stat -f %Su /dev/console 2>/dev/null || echo unknown)"',
     'if pgrep -x screensharingd >/dev/null 2>&1 || launchctl print system/com.apple.screensharing >/dev/null 2>&1; then echo "SS_RUNNING=true"; else echo "SS_RUNNING=false"; fi',
-    'if lsof -nP -iTCP:5900 -sTCP:LISTEN >/dev/null 2>&1 || nc -z 127.0.0.1 5900 >/dev/null 2>&1; then echo "RFB_LISTEN=true"; else echo "RFB_LISTEN=false"; fi',
+    `if lsof -nP -iTCP:${rfbPort} -sTCP:LISTEN >/dev/null 2>&1 || nc -z 127.0.0.1 ${rfbPort} >/dev/null 2>&1; then echo "RFB_LISTEN=true"; else echo "RFB_LISTEN=false"; fi`,
     'PBPID=$(pgrep -x pboard | head -n 1 || true); echo "PBOARD_PID=$PBPID"',
     // Probe pboard with a short timeout so a hung pboard is detected immediately without wedging!
     'if python3 -c "import subprocess, sys; r = subprocess.run([\'pbpaste\'], timeout=2, capture_output=True); sys.exit(r.returncode)" 2>/dev/null; then echo "PBOARD_OK=true"; else echo "PBOARD_OK=false"; fi',
@@ -46,6 +47,11 @@ export async function inspectMacHealth(exec: TargetExecutor): Promise<MacHealthR
       kv.set(line.slice(0, idx), line.slice(idx + 1).trim());
     }
   }
+  if (res.exitCode !== 0 && !kv.has("HOST")) {
+    throw new Error(
+      `Could not reach ${exec.target.host} over SSH (exit ${res.exitCode}): ${res.stderr.trim() || "no stderr"}. Check that Remote Login is enabled on the Mac and its host key is in known_hosts.`,
+    );
+  }
 
   const screenSharingRunning = kv.get("SS_RUNNING") === "true";
   const rfbListening = kv.get("RFB_LISTEN") === "true";
@@ -63,7 +69,7 @@ export async function inspectMacHealth(exec: TargetExecutor): Promise<MacHealthR
   const issues: string[] = [];
   if (!rfbListening) {
     issues.push(
-      "RFB/Screen Sharing (TCP 5900) is not listening. Enable System Settings > General > Sharing > Screen Sharing (or Remote Management).",
+      `RFB/Screen Sharing (TCP ${rfbPort}) is not listening. Enable System Settings > General > Sharing > Screen Sharing (or Remote Management).`,
     );
   }
   if (!pboardHealthy) {

@@ -1,7 +1,7 @@
 import type { TargetConfig } from "../config/schema.js";
 import { resolveSecret } from "../security/secrets.js";
 import { buildSshBaseArgs, runCommand } from "../transport/ssh.js";
-import { TargetExecutor } from "../transport/target.js";
+import { defaultLocalUsername, TargetExecutor } from "../transport/target.js";
 
 export interface FileVaultStatus {
   enabled: boolean;
@@ -99,7 +99,7 @@ export async function triggerAuthenticatedReboot(
   }
 
   const target = exec.target;
-  const username = target.rfbUsername ?? target.sshUser ?? process.env["USER"];
+  const username = target.rfbUsername ?? target.sshUser ?? defaultLocalUsername();
   if (!username) {
     throw new Error(`No username configured for target "${target.id}"`);
   }
@@ -160,6 +160,12 @@ export async function unlockPrebootFileVaultOverSsh(
   if (target.sshHostKeyStrict === false) {
     throw new Error(
       `Refusing pre-boot FileVault unlock for "${target.id}": sshHostKeyStrict must be true (StrictHostKeyChecking=yes) before piping a FileVault password over SSH.`,
+    );
+  }
+
+  if (process.platform === "win32") {
+    throw new Error(
+      "Pre-boot FileVault unlock needs a POSIX controller (macOS, Linux, or WSL) because it drives SSH through a pseudo-terminal. Run `t3nokvm unlock-filevault` from one of those.",
     );
   }
 
@@ -275,9 +281,8 @@ export async function unlockPrebootFileVaultOverSsh(
   ].join("\n");
 
   const dest = `${user}@${target.host}`;
-  const pythonBin = process.platform === "win32" ? "python" : "python3";
   const unlock = await runCommand(
-    pythonBin,
+    "python3",
     ["-c", pyScript, String(target.sshPort), dest],
     { stdin: password, timeoutMs: 30000 },
   );

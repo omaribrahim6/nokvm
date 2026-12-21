@@ -132,7 +132,10 @@ enum KeychainService {
             if chunk.isEmpty { break }
             bytes.append(contentsOf: chunk)
         }
-        guard bytes.count <= maxStdinBytes else { return nil }
+        guard bytes.count <= maxStdinBytes else {
+            for index in bytes.indices { bytes[index] = 0 }
+            return nil
+        }
         return bytes
     }
 }

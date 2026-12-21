@@ -568,31 +568,33 @@ export class RfbClient {
   private blitRaw(pixels: Buffer, x: number, y: number, w: number, h: number): void {
     const fbStride = this.width * 4;
     const rowBytes = w * 4;
+    const copyBytes = Math.max(0, Math.min(w, this.width - x)) * 4;
+    if (copyBytes === 0) return;
     for (let row = 0; row < h; row++) {
       const dstY = y + row;
       if (dstY >= this.height) break;
       const srcOffset = row * rowBytes;
       const dstOffset = dstY * fbStride + x * 4;
-      for (let col = 0; col < w; col++) {
-        if (x + col >= this.width) break;
-        const s = srcOffset + col * 4;
-        const d = dstOffset + col * 4;
-        this.framebuffer[d] = pixels[s]!;
-        this.framebuffer[d + 1] = pixels[s + 1]!;
-        this.framebuffer[d + 2] = pixels[s + 2]!;
-        this.framebuffer[d + 3] = 255; // opaque alpha
+      pixels.copy(this.framebuffer, dstOffset, srcOffset, srcOffset + copyBytes);
+      // The server's 4th byte is padding; the framebuffer is always opaque.
+      for (let a = dstOffset + 3; a < dstOffset + copyBytes; a += 4) {
+        this.framebuffer[a] = 255;
       }
     }
   }
 
   private copyRect(sx: number, sy: number, dx: number, dy: number, w: number, h: number): void {
-    const temp = Buffer.alloc(w * h * 4);
     const fbStride = this.width * 4;
-    for (let row = 0; row < h; row++) {
+    const copyW = Math.max(0, Math.min(w, this.width - sx, this.width - dx));
+    const copyH = Math.max(0, Math.min(h, this.height - sy, this.height - dy));
+    if (copyW === 0 || copyH === 0) return;
+    // Walk rows bottom-up when moving down so overlapping regions are read before overwritten.
+    const downward = dy > sy;
+    for (let i = 0; i < copyH; i++) {
+      const row = downward ? copyH - 1 - i : i;
       const srcStart = (sy + row) * fbStride + sx * 4;
-      this.framebuffer.copy(temp, row * w * 4, srcStart, srcStart + w * 4);
+      this.framebuffer.copyWithin((dy + row) * fbStride + dx * 4, srcStart, srcStart + copyW * 4);
     }
-    this.blitRaw(temp, dx, dy, w, h);
   }
 
   private failInflate(err: Error): void {
