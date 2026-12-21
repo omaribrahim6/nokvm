@@ -20,7 +20,12 @@ import { unlockKeychain } from "../macos/keychain.js";
 import { inspectActivePrompts } from "../macos/prompts.js";
 import { sendWakeOnLan } from "../power/wol.js";
 import { keyNameToKeysym } from "../rfb/keysyms.js";
-import { TargetSessionManager, type StreamFramePayload } from "../runtime/target-session.js";
+import {
+  TargetSessionManager,
+  type StreamFramePayload,
+  type StreamPatchPayload,
+  type TargetSession,
+} from "../runtime/target-session.js";
 import { AuditLogger } from "../security/audit.js";
 import { OwnerSessionAuth } from "../security/owner-session.js";
 import {
@@ -178,6 +183,33 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
 interface SseClient {
   res: ServerResponse;
   cleanup: () => void;
+  hasInitialFrame: boolean;
+  pendingPatches: Array<{ seq: number; wire: string }>;
+  pendingPatchBytes: number;
+}
+
+function formatSseEvent(event: string, data: string): string {
+  return `event: ${event}\ndata: ${data}\n\n`;
+}
+
+function isSseBackpressured(res: ServerResponse): boolean {
+  return res.writableNeedDrain || res.writableLength > MAX_SSE_BACKLOG_BYTES;
+}
+
+function writeRawSse(client: SseClient, wire: string): void {
+  const { res } = client;
+  if (res.writableEnded || res.destroyed) {
+    client.cleanup();
+    return;
+  }
+  if (isSseBackpressured(res)) {
+    evictSseClient(client);
+    return;
+  }
+  res.write(wire);
+  if (isSseBackpressured(res)) {
+    evictSseClient(client);
+  }
 }
 
 function closeSseForKill(client: SseClient): void {
@@ -275,6 +307,10 @@ export async function startWebUiServer(options: StartUiOptions = {}): Promise<{
   const port = options.port ?? 4777;
   const auth = new OwnerSessionAuth(options.ownerToken);
   const sseClients = new Set<SseClient>();
+  const sessionBroadcasts = new Map<
+    TargetSession,
+    { clients: Set<SseClient>; detach: () => void }
+  >();
   const allowedHostnames = isLoopbackHost(host)
     ? new Set(["127.0.0.1", "localhost", "::1"])
     : new Set([normalizeHostname(host)]);
@@ -307,6 +343,121 @@ export async function startWebUiServer(options: StartUiOptions = {}): Promise<{
       }
     },
   });
+
+  const isKilledForStream = (): boolean => {
+    try {
+      return getContext().policy.isKilled();
+    } catch {
+      return true;
+    }
+  };
+
+  const subscribeSessionClient = (session: TargetSession, client: SseClient): void => {
+    let entry = sessionBroadcasts.get(session);
+    if (!entry) {
+      const clients = new Set<SseClient>();
+      const closeAllForKill = (): void => {
+        for (const c of [...clients]) {
+          closeSseForKill(c);
+        }
+      };
+      const broadcastRaw = (wire: string): void => {
+        for (const c of [...clients]) {
+          writeRawSse(c, wire);
+        }
+      };
+      const onFrame = (frame: StreamFramePayload): void => {
+        if (isKilledForStream()) {
+          closeAllForKill();
+          return;
+        }
+        const wire = formatSseEvent("frame", JSON.stringify(frame));
+        for (const c of [...clients]) {
+          c.hasInitialFrame = true;
+          c.pendingPatches.length = 0;
+          c.pendingPatchBytes = 0;
+          writeRawSse(c, wire);
+        }
+      };
+      const onPatch = (patch: StreamPatchPayload): void => {
+        if (isKilledForStream()) {
+          closeAllForKill();
+          return;
+        }
+        const wire = formatSseEvent("patch", JSON.stringify(patch));
+        const wireBytes = Buffer.byteLength(wire, "utf8");
+        for (const c of [...clients]) {
+          if (c.hasInitialFrame) {
+            writeRawSse(c, wire);
+          } else if (
+            c.pendingPatches.length < 32 &&
+            c.pendingPatchBytes + wireBytes <= MAX_SSE_BACKLOG_BYTES
+          ) {
+            c.pendingPatches.push({ seq: patch.seq, wire });
+            c.pendingPatchBytes += wireBytes;
+          } else {
+            // Byte/count backlog exceeded while awaiting initial frame: evict slow client.
+            c.cleanup();
+          }
+        }
+      };
+      const onDisconnected = (msg: string): void => {
+        if (isKilledForStream()) {
+          closeAllForKill();
+          return;
+        }
+        broadcastRaw(formatSseEvent("status", `disconnected (${msg})`));
+      };
+      const onReconnecting = (ev: { attempt: number; delayMs: number }): void => {
+        if (isKilledForStream()) {
+          closeAllForKill();
+          return;
+        }
+        broadcastRaw(
+          formatSseEvent(
+            "status",
+            `reconnecting (attempt #${ev.attempt} in ${Math.round(ev.delayMs / 1000)}s)...`,
+          ),
+        );
+      };
+      const onReconnected = (): void => {
+        if (isKilledForStream()) {
+          closeAllForKill();
+          return;
+        }
+        broadcastRaw(formatSseEvent("status", "reconnected"));
+      };
+
+      session.on("frame", onFrame);
+      session.on("patch", onPatch);
+      session.on("disconnected", onDisconnected);
+      session.on("reconnecting", onReconnecting);
+      session.on("reconnected", onReconnected);
+
+      entry = {
+        clients,
+        detach: () => {
+          session.off("frame", onFrame);
+          session.off("patch", onPatch);
+          session.off("disconnected", onDisconnected);
+          session.off("reconnecting", onReconnecting);
+          session.off("reconnected", onReconnected);
+        },
+      };
+      sessionBroadcasts.set(session, entry);
+    }
+    entry.clients.add(client);
+  };
+
+  const unsubscribeSessionClient = (session: TargetSession, client: SseClient): void => {
+    const entry = sessionBroadcasts.get(session);
+    if (!entry) return;
+    entry.clients.delete(client);
+    if (entry.clients.size === 0) {
+      entry.detach();
+      sessionBroadcasts.delete(session);
+    }
+  };
 
   const isAllowedHost = (hostHeader: string | undefined): boolean => {
     if (typeof hostHeader !== "string") return false;
@@ -429,78 +580,61 @@ export async function startWebUiServer(options: StartUiOptions = {}): Promise<{
         const cleanup = () => {
           if (cleaned) return;
           cleaned = true;
-          session.off("frame", onFrame);
-          session.off("disconnected", onDisconnected);
-          session.off("reconnecting", onReconnecting);
-          session.off("reconnected", onReconnected);
+          unsubscribeSessionClient(session, client);
           sseClients.delete(client);
         };
-        client = { res, cleanup };
-        const isBackpressured = () =>
-          res.writableNeedDrain || res.writableLength > MAX_SSE_BACKLOG_BYTES;
-        const writeEvent = (event: string, data: string) => {
-          if (res.writableEnded || res.destroyed) {
-            cleanup();
-            return;
-          }
-          if (isBackpressured()) {
-            evictSseClient(client);
-            return;
-          }
-          res.write(`event: ${event}\ndata: ${data}\n\n`);
-          if (isBackpressured()) {
-            evictSseClient(client);
-          }
-        };
-        function onFrame(frame: StreamFramePayload): void {
-          if (policy.isKilled()) {
-            closeSseForKill(client);
-            return;
-          }
-          writeEvent("frame", JSON.stringify(frame));
-        }
-        function onDisconnected(msg: string): void {
-          if (policy.isKilled()) {
-            closeSseForKill(client);
-            return;
-          }
-          writeEvent("status", `disconnected (${msg})`);
-        }
-        function onReconnecting(ev: { attempt: number; delayMs: number }): void {
-          if (policy.isKilled()) {
-            closeSseForKill(client);
-            return;
-          }
-          writeEvent("status", `reconnecting (attempt #${ev.attempt} in ${Math.round(ev.delayMs / 1000)}s)...`);
-        }
-        function onReconnected(): void {
-          if (policy.isKilled()) {
-            closeSseForKill(client);
-            return;
-          }
-          writeEvent("status", "reconnected");
-        }
+        client = { res, cleanup, hasInitialFrame: false, pendingPatches: [], pendingPatchBytes: 0 };
 
         sseClients.add(client);
         res.on("close", cleanup);
         res.on("error", cleanup);
         req.on("close", cleanup);
-        session.on("frame", onFrame);
-        session.on("disconnected", onDisconnected);
-        session.on("reconnecting", onReconnecting);
-        session.on("reconnected", onReconnected);
+        subscribeSessionClient(session, client);
 
         const cached = session.getLastFrame();
-        if (cached) onFrame(cached);
+        if (cached) {
+          if (policy.isKilled()) {
+            closeSseForKill(client);
+          } else {
+            client.hasInitialFrame = true;
+            writeRawSse(client, formatSseEvent("frame", JSON.stringify(cached)));
+          }
+        }
         if (!cleaned) {
           void session
             .ensureConnected()
             .then(async () => {
-              if (!cleaned && !session.getLastFrame()) await session.snapshotNow();
+              if (cleaned || client.hasInitialFrame) return;
+              const full = await session.getOrEncodeLastFrameAsync();
+              if (cleaned || client.hasInitialFrame) return;
+              if (policy.isKilled()) {
+                closeSseForKill(client);
+                return;
+              }
+              client.hasInitialFrame = true;
+              writeRawSse(client, formatSseEvent("frame", JSON.stringify(full)));
+              const queued = client.pendingPatches.splice(0);
+              client.pendingPatchBytes = 0;
+              for (const pending of queued) {
+                if (cleaned) break;
+                if (pending.seq > full.seq) {
+                  writeRawSse(client, pending.wire);
+                }
+              }
             })
             .catch((err) => {
               if (!cleaned) {
-                onDisconnected(err instanceof Error ? err.message : String(err));
+                if (policy.isKilled()) {
+                  closeSseForKill(client);
+                } else {
+                  writeRawSse(
+                    client,
+                    formatSseEvent(
+                      "status",
+                      `disconnected (${err instanceof Error ? err.message : String(err)})`,
+                    ),
+                  );
+                }
               }
             });
         }
@@ -532,7 +666,11 @@ export async function startWebUiServer(options: StartUiOptions = {}): Promise<{
           return;
         }
         const session = sessionManager.getOrCreate(target);
-        const frame = await session.snapshotNow();
+        const frame = await session.getOrEncodeLastFrameAsync();
+        if (policy.isKilled()) {
+          sendJson(res, 423, { error: "Kill switch active." });
+          return;
+        }
         sendJson(res, 200, frame);
         return;
       }
