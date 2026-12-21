@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import type { TargetConfig } from "../config/schema.js";
-import { RfbClient, type RfbFrame } from "../rfb/client.js";
+import { RfbClient, type DirtyRect } from "../rfb/client.js";
 import { resolveSecret } from "../security/secrets.js";
 import { openSshTunnel, type ManagedSshTunnel } from "../transport/ssh.js";
 import { assertRfbTransportAllowed, defaultLocalUsername } from "../transport/target.js";
@@ -10,6 +10,19 @@ export interface StreamFramePayload {
   timestamp: number;
   width: number;
   height: number;
+  pngBase64: string;
+  desktopName: string;
+}
+
+export interface StreamPatchPayload {
+  seq: number;
+  timestamp: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  frameWidth: number;
+  frameHeight: number;
   pngBase64: string;
   desktopName: string;
 }
@@ -28,13 +41,24 @@ export interface TargetSessionOptions {
 }
 
 const INPUT_RELEASE_TIMEOUT_MS = 1500;
+const PATCH_AREA_THRESHOLD = 0.4;
+
+function unionDirtyRect(a: DirtyRect | null, b: DirtyRect): DirtyRect {
+  if (!a) return { x: b.x, y: b.y, width: b.width, height: b.height };
+  const x0 = Math.min(a.x, b.x);
+  const y0 = Math.min(a.y, b.y);
+  const x1 = Math.max(a.x + a.width, b.x + b.width);
+  const y1 = Math.max(a.y + a.height, b.y + b.height);
+  return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+}
 
 /**
  * Maintains a persistent SSH tunnel + persistent incremental RFB connection per target Mac.
  * Eliminates per-action reconnect overhead (drops input latency from ~2.5s to <150ms on LAN),
- * broadcasts incremental updates to subscribed UI viewers without polling idle desktops,
- * automatically reconnects with bounded exponential backoff when Wi-Fi/SSH drops,
- * and supports instant kill-switch teardown with automatic modifier/button release.
+ * broadcasts incremental dirty-rect patches (or full frames on resize/large updates) to subscribed
+ * UI viewers without polling idle desktops or blocking the event loop, automatically reconnects
+ * with bounded exponential backoff when Wi-Fi/SSH drops, and supports instant kill-switch teardown
+ * with automatic modifier/button release.
  */
 export class TargetSession extends EventEmitter {
   private tunnel: ManagedSshTunnel | null = null;
@@ -46,8 +70,18 @@ export class TargetSession extends EventEmitter {
   private reconnectTimer: NodeJS.Timeout | null = null;
   private reconnectAttempts = 0;
   private seq = 0;
+  private fbRevision = 0;
+  private lastEmittedRevision = 0;
   private lastFrame: StreamFramePayload | null = null;
   private frameDirty = false;
+  private pendingDirtyRect: DirtyRect | null = null;
+  private pendingFlushTimer: NodeJS.Timeout | null = null;
+  private flushInFlight: Promise<void> | null = null;
+  private fullFrameEncodeInFlight: {
+    revision: number;
+    client: RfbClient;
+    promise: Promise<StreamFramePayload>;
+  } | null = null;
   private lastEmitMs = 0;
   private minFrameIntervalMs = 100;
   private readonly autoReconnect: boolean;
@@ -70,9 +104,80 @@ export class TargetSession extends EventEmitter {
     return !this.closed && this.client !== null && this.client.isConnected();
   }
 
-  /** Latest published frame, or null when the screen changed while nobody was watching. */
+  /** Latest published full frame, or null when killed, closed, or changed since the last full PNG encode. */
   getLastFrame(): StreamFramePayload | null {
+    if (this.closed || this.isKilledNow()) return null;
     return this.frameDirty ? null : this.lastFrame;
+  }
+
+  /**
+   * Returns a cached up-to-date full frame when available, or lazily encodes the current framebuffer
+   * asynchronously without broadcasting a redundant full frame to already-synced patch viewers.
+   * Coalesces concurrent callers on the same framebuffer revision and enforces kill-switch checks
+   * before and after async compression.
+   */
+  async getOrEncodeLastFrameAsync(): Promise<StreamFramePayload> {
+    if (this.closed) {
+      throw new Error(`RFB session for ${this.target.id} is closed`);
+    }
+    if (this.isKilledNow()) {
+      throw new Error(`Kill switch active for ${this.target.id}`);
+    }
+    if (!this.frameDirty && this.lastFrame && this.isActive()) {
+      return this.lastFrame;
+    }
+    const client = await this.ensureConnected();
+    if (this.closed || this.isKilledNow()) {
+      throw new Error(`Kill switch active for ${this.target.id}`);
+    }
+    if (!this.frameDirty && this.lastFrame) {
+      return this.lastFrame;
+    }
+    const rev = this.fbRevision;
+    const inflight = this.fullFrameEncodeInFlight;
+    if (inflight && inflight.client === client && inflight.revision === rev) {
+      const shared = await inflight.promise;
+      if (this.closed || this.isKilledNow()) {
+        throw new Error(`Kill switch active for ${this.target.id}`);
+      }
+      return shared;
+    }
+
+    // Reserve seq at snapshot time so patches captured after this snapshot always have a higher seq.
+    const snapshotSeq = ++this.seq;
+    const encodePromise = (async (): Promise<StreamFramePayload> => {
+      const encoded = await client.encodeFrameToPngAsync();
+      if (this.closed || this.isKilledNow() || this.client !== client) {
+        throw new Error(`RFB frame capture aborted for ${this.target.id}`);
+      }
+      const payload: StreamFramePayload = {
+        seq: snapshotSeq,
+        timestamp: Date.now(),
+        width: encoded.width,
+        height: encoded.height,
+        pngBase64: encoded.png.toString("base64"),
+        desktopName: encoded.desktopName,
+      };
+      if (this.fbRevision === rev && this.client === client) {
+        this.lastFrame = payload;
+        this.frameDirty = false;
+      }
+      return payload;
+    })();
+
+    const entry = { revision: rev, client, promise: encodePromise };
+    this.fullFrameEncodeInFlight = entry;
+    try {
+      return await encodePromise;
+    } finally {
+      if (this.fullFrameEncodeInFlight === entry) {
+        this.fullFrameEncodeInFlight = null;
+      }
+    }
+  }
+
+  private hasViewers(): boolean {
+    return this.listenerCount("frame") > 0 || this.listenerCount("patch") > 0;
   }
 
   private isKilledNow(): boolean {
@@ -86,6 +191,18 @@ export class TargetSession extends EventEmitter {
     if (this.isKilledNow()) {
       throw new Error(`Kill switch active for ${this.target.id}`);
     }
+  }
+
+  private clearPendingFlushTimer(): void {
+    if (this.pendingFlushTimer) {
+      clearTimeout(this.pendingFlushTimer);
+      this.pendingFlushTimer = null;
+    }
+  }
+
+  private clearPendingDirty(): void {
+    this.pendingDirtyRect = null;
+    this.clearPendingFlushTimer();
   }
 
   async ensureConnected(): Promise<RfbClient> {
@@ -174,7 +291,14 @@ export class TargetSession extends EventEmitter {
       this.assertAttemptActive(generation);
 
       // Fetch initial full frame immediately so viewers see screen right away
-      const initial = await client.captureFrame(15000);
+      await client.requestUpdate(false);
+      const initialUpdate = await client.readNextUpdate(15000);
+      if (initialUpdate.resized) {
+        await client.requestUpdate(false);
+        await client.readNextUpdate(15000);
+      }
+      this.assertAttemptActive(generation);
+      const initialEncoded = await client.encodeFrameToPngAsync();
       this.assertAttemptActive(generation);
 
       const committedClient = client;
@@ -184,7 +308,9 @@ export class TargetSession extends EventEmitter {
       tunnel = null;
       client = null;
 
-      this.publishFrame(initial, true);
+      this.fbRevision += 1;
+      this.clearPendingDirty();
+      this.publishFrame(initialEncoded, true, this.fbRevision);
 
       if (this.reconnectAttempts > 0) {
         const recoveredAttempt = this.reconnectAttempts;
@@ -273,13 +399,45 @@ export class TargetSession extends EventEmitter {
             await client.requestUpdate(false);
             await client.readNextUpdate(15_000);
             if (this.streamingClient !== client || this.closed || this.isKilledNow()) break;
-          }
-          if (update.rectCount > 0 || update.resized) {
-            const now = Date.now();
-            if (this.listenerCount("frame") === 0) {
+            this.fbRevision += 1;
+            this.clearPendingDirty();
+            if (this.hasViewers()) {
+              await this.emitFullFrameAsync(client, true);
+            } else {
               this.frameDirty = true;
-            } else if (now - this.lastEmitMs >= this.minFrameIntervalMs || update.resized) {
-              this.publishFrame(client.snapshot(), false);
+            }
+            continue;
+          }
+          if (update.rectCount > 0 && update.dirtyRect) {
+            this.fbRevision += 1;
+            this.frameDirty = true;
+            if (!this.hasViewers()) {
+              this.clearPendingDirty();
+              continue;
+            }
+            this.pendingDirtyRect = unionDirtyRect(this.pendingDirtyRect, update.dirtyRect);
+            const now = Date.now();
+            const elapsed = now - this.lastEmitMs;
+            if (elapsed >= this.minFrameIntervalMs) {
+              this.clearPendingFlushTimer();
+              await this.flushDirtyRectAsync(client);
+            } else if (!this.pendingFlushTimer) {
+              const waitMs = Math.max(1, this.minFrameIntervalMs - elapsed);
+              this.pendingFlushTimer = setTimeout(() => {
+                this.pendingFlushTimer = null;
+                if (this.streamingClient !== client || this.closed || this.isKilledNow()) {
+                  this.clearPendingDirty();
+                  return;
+                }
+                if (!this.hasViewers()) {
+                  this.frameDirty = true;
+                  this.clearPendingDirty();
+                  return;
+                }
+                if (!this.pendingDirtyRect) return;
+                void this.flushDirtyRectAsync(client).catch(() => {});
+              }, waitMs);
+              this.pendingFlushTimer.unref?.();
             }
           }
         }
@@ -292,6 +450,7 @@ export class TargetSession extends EventEmitter {
         if (this.streamingClient === client) {
           this.streamingClient = null;
         }
+        this.clearPendingDirty();
         const killed = this.isKilledNow();
         if ((dropReason || this.closed || killed) && this.client === client) {
           await this.teardownConnection();
@@ -303,14 +462,115 @@ export class TargetSession extends EventEmitter {
     })();
   }
 
-  private publishFrame(frame: RfbFrame, force: boolean): void {
+  private async flushDirtyRectAsync(client: RfbClient): Promise<void> {
+    if (this.flushInFlight) {
+      // Wait for the active serialized flush (which drains any newly merged pendingDirtyRect).
+      await this.flushInFlight;
+      return;
+    }
+
+    const runner = (async (): Promise<void> => {
+      while (
+        this.pendingDirtyRect &&
+        this.streamingClient === client &&
+        !this.closed &&
+        !this.isKilledNow()
+      ) {
+        if (!this.hasViewers()) {
+          this.frameDirty = true;
+          this.clearPendingDirty();
+          return;
+        }
+        const rect = this.pendingDirtyRect;
+        this.pendingDirtyRect = null;
+
+        const frameWidth = client.width;
+        const frameHeight = client.height;
+        const totalPixels = frameWidth * frameHeight;
+        const dirtyPixels = rect.width * rect.height;
+        const canSendPatch =
+          this.listenerCount("patch") > 0 &&
+          totalPixels > 0 &&
+          dirtyPixels <= totalPixels * PATCH_AREA_THRESHOLD;
+
+        if (!canSendPatch) {
+          await this.emitFullFrameAsync(client, true);
+          continue;
+        }
+
+        const snapshotRev = this.fbRevision;
+        const snapshotSeq = ++this.seq;
+        this.lastEmitMs = Date.now();
+        this.frameDirty = true;
+        const desktopName = client.desktopName;
+        const png = await client.encodeRectToPngAsync(rect);
+        if (
+          this.streamingClient !== client ||
+          this.closed ||
+          this.isKilledNow() ||
+          client.width !== frameWidth ||
+          client.height !== frameHeight ||
+          snapshotRev < this.lastEmittedRevision
+        ) {
+          continue;
+        }
+
+        this.lastEmittedRevision = Math.max(this.lastEmittedRevision, snapshotRev);
+        const payload: StreamPatchPayload = {
+          seq: snapshotSeq,
+          timestamp: Date.now(),
+          x: rect.x,
+          y: rect.y,
+          width: rect.width,
+          height: rect.height,
+          frameWidth,
+          frameHeight,
+          pngBase64: png.toString("base64"),
+          desktopName,
+        };
+        this.emit("patch", payload);
+      }
+    })();
+
+    this.flushInFlight = runner;
+    try {
+      await runner;
+    } finally {
+      if (this.flushInFlight === runner) {
+        this.flushInFlight = null;
+      }
+    }
+  }
+
+  private async emitFullFrameAsync(client: RfbClient, force: boolean): Promise<void> {
+    const rev = this.fbRevision;
+    const snapshotSeq = ++this.seq;
+    this.lastEmitMs = Date.now();
+    const encoded = await client.encodeFrameToPngAsync();
+    if (
+      this.streamingClient !== client ||
+      this.closed ||
+      this.isKilledNow() ||
+      rev < this.lastEmittedRevision
+    ) {
+      return;
+    }
+    this.publishFrame(encoded, force, rev, snapshotSeq);
+  }
+
+  private publishFrame(
+    frame: { width: number; height: number; png: Buffer; desktopName: string },
+    force: boolean,
+    revision: number,
+    reservedSeq?: number,
+  ): StreamFramePayload | null {
     const now = Date.now();
-    if (!force && now - this.lastEmitMs < this.minFrameIntervalMs) return;
+    if (!force && now - this.lastEmitMs < this.minFrameIntervalMs) return null;
     this.lastEmitMs = now;
-    this.frameDirty = false;
-    this.seq += 1;
+    const seq = reservedSeq ?? ++this.seq;
+    this.lastEmittedRevision = Math.max(this.lastEmittedRevision, revision);
     const payload: StreamFramePayload = {
-      seq: this.seq,
+      seq,
       timestamp: now,
       width: frame.width,
       height: frame.height,
@@ -318,14 +578,26 @@ export class TargetSession extends EventEmitter {
       desktopName: frame.desktopName,
     };
     this.lastFrame = payload;
+    this.frameDirty = this.fbRevision !== revision;
     this.emit("frame", payload);
+    return payload;
   }
 
   async snapshotNow(): Promise<StreamFramePayload> {
+    if (this.closed || this.isKilledNow()) {
+      throw new Error(`Kill switch active for ${this.target.id}`);
+    }
     const client = await this.ensureConnected();
-    const frame = client.snapshot();
-    this.publishFrame(frame, true);
-    return this.lastFrame!;
+    const rev = this.fbRevision;
+    const snapshotSeq = ++this.seq;
+    const encoded = await client.encodeFrameToPngAsync();
+    if (this.closed || this.isKilledNow() || this.client !== client) {
+      throw new Error(`RFB snapshot aborted for ${this.target.id}`);
+    }
+    if (this.fbRevision === rev) {
+      this.clearPendingDirty();
+    }
+    return this.publishFrame(encoded, true, rev, snapshotSeq)!;
   }
 
   async pointer(x: number, y: number, buttonMask: number): Promise<void> {
@@ -394,6 +666,11 @@ export class TargetSession extends EventEmitter {
 
   private async teardownConnection(): Promise<void> {
     this.streamingClient = null;
+    this.fullFrameEncodeInFlight = null;
+    this.flushInFlight = null;
+    this.lastFrame = null;
+    this.frameDirty = false;
+    this.clearPendingDirty();
     const client = this.client;
     const tunnel = this.tunnel;
     this.client = null;
@@ -424,6 +701,7 @@ export class TargetSession extends EventEmitter {
     this.closed = true;
     this.connectionGeneration += 1;
     this.clearReconnectTimer();
+    this.clearPendingDirty();
     this.reconnectAttempts = 0;
     await this.teardownConnection();
   }

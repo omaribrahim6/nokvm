@@ -164,6 +164,8 @@ export function renderHtml(targetId: string): string {
       flex: none;
       max-width: 100%;
       max-height: 100%;
+      width: auto;
+      height: auto;
       border-radius: 10px;
       box-shadow: 0 0 0 1px var(--line), 0 6px 24px #0006;
       cursor: crosshair;
@@ -172,7 +174,7 @@ export function renderHtml(targetId: string): string {
       touch-action: none;
     }
     #canvasWrap:focus #screen { outline: 2px solid var(--accent); outline-offset: 2px; }
-    #screen:not([src]), #screen[src] + .waiting, #canvasWrap:not(:focus) .capture { display: none; }
+    #screen:not([data-loaded]), #screen[data-loaded] + .waiting, #canvasWrap:not(:focus) .capture { display: none; }
     .waiting { gap: 8px; color: var(--muted); }
     #canvasWrap.offline #screen { opacity: 0.45; filter: grayscale(1); cursor: not-allowed; }
     #canvasWrap.offline .waiting {
@@ -381,7 +383,7 @@ export function renderHtml(targetId: string): string {
   <main>
     <div class="stage">
       <div id="canvasWrap" title="Click the display to capture the keyboard. Click outside to release.">
-        <img id="screen" alt="macOS live RFB stream" draggable="false" />
+        <canvas id="screen" role="img" aria-label="macOS live RFB stream"></canvas>
         <div class="row waiting">${icon("display")}<span id="waiting">Connecting to Mac...</span></div>
         <span class="badge capture">${icon("keyboard")}Keyboard active</span>
       </div>
@@ -466,7 +468,8 @@ export function renderHtml(targetId: string): string {
 
   <script>
     const byId = id => document.getElementById(id);
-    const img = byId('screen');
+    const canvas = byId('screen');
+    const ctx = canvas.getContext('2d', { alpha: false });
     const wrap = byId('canvasWrap');
     const toast = byId('toast');
     let frameWidth = 0;
@@ -477,6 +480,8 @@ export function renderHtml(targetId: string): string {
     let lastMoveSent = 0;
     let toastTimer;
     let stream;
+    let streamEpoch = 0;
+    let paintQueue = Promise.resolve();
     let expiries = [];
 
     function toggleInspector() {
@@ -541,15 +546,66 @@ export function renderHtml(targetId: string): string {
       if (!isLive) byId('waiting').textContent = state;
     }
 
+    function decodeBase64Png(base64) {
+      if (typeof createImageBitmap === 'function') {
+        const bin = atob(base64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+      }
+      return new Promise((resolve, reject) => {
+        const im = new Image();
+        im.onload = () => resolve(im);
+        im.onerror = reject;
+        im.src = 'data:image/png;base64,' + base64;
+      });
+    }
+
     function connectStream() {
       stream = new EventSource('/api/stream');
       stream.addEventListener('frame', (ev) => {
         const f = JSON.parse(ev.data);
-        frameWidth = f.width;
-        frameHeight = f.height;
-        img.src = 'data:image/png;base64,' + f.pngBase64;
-        if (!wrap.hasAttribute('tabindex')) wrap.tabIndex = 0;
-        showStream(f.width + '×' + f.height + ' · live', true);
+        const epoch = streamEpoch;
+        const decoded = decodeBase64Png(f.pngBase64);
+        paintQueue = paintQueue.then(() => decoded).then((bmp) => {
+          if (epoch !== streamEpoch) {
+            if (bmp && typeof bmp.close === 'function') bmp.close();
+            return;
+          }
+          if (canvas.width !== f.width || canvas.height !== f.height) {
+            canvas.width = f.width;
+            canvas.height = f.height;
+          }
+          ctx.drawImage(bmp, 0, 0);
+          if (bmp && typeof bmp.close === 'function') bmp.close();
+          frameWidth = f.width;
+          frameHeight = f.height;
+          canvas.setAttribute('data-loaded', '1');
+          if (!wrap.hasAttribute('tabindex')) wrap.tabIndex = 0;
+          showStream(f.width + '×' + f.height + ' · live', true);
+        }).catch(() => {});
+      });
+      stream.addEventListener('patch', (ev) => {
+        const p = JSON.parse(ev.data);
+        const epoch = streamEpoch;
+        const decoded = decodeBase64Png(p.pngBase64);
+        paintQueue = paintQueue.then(() => decoded).then((bmp) => {
+          if (epoch !== streamEpoch) {
+            if (bmp && typeof bmp.close === 'function') bmp.close();
+            return;
+          }
+          if (canvas.width !== p.frameWidth || canvas.height !== p.frameHeight) {
+            canvas.width = p.frameWidth;
+            canvas.height = p.frameHeight;
+          }
+          ctx.drawImage(bmp, p.x, p.y);
+          if (bmp && typeof bmp.close === 'function') bmp.close();
+          frameWidth = p.frameWidth;
+          frameHeight = p.frameHeight;
+          canvas.setAttribute('data-loaded', '1');
+          if (!wrap.hasAttribute('tabindex')) wrap.tabIndex = 0;
+          showStream(p.frameWidth + '×' + p.frameHeight + ' · live', true);
+        }).catch(() => {});
       });
       stream.addEventListener('status', (ev) => {
         if (ev.data === 'killed') setKilled(true);
@@ -567,10 +623,14 @@ export function renderHtml(targetId: string): string {
       byId('killState').textContent = active ? 'Engaged' : 'Off';
       byId('statusDot').classList.toggle('danger', active);
       if (active) {
+        streamEpoch += 1;
         stream.close();
         wrap.blur();
         wrap.removeAttribute('tabindex');
-        img.removeAttribute('src');
+        canvas.removeAttribute('data-loaded');
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        canvas.width = 0;
+        canvas.height = 0;
         frameWidth = frameHeight = pointerMask = 0;
         showStream('Kill switch active');
         expiries = [];
@@ -582,7 +642,8 @@ export function renderHtml(targetId: string): string {
     }
 
     function toCoords(ev) {
-      const rect = img.getBoundingClientRect();
+      const rect = canvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) return { x: 0, y: 0 };
       return {
         x: Math.min(frameWidth - 1, Math.max(0, Math.round(((ev.clientX - rect.left) / rect.width) * frameWidth))),
         y: Math.min(frameHeight - 1, Math.max(0, Math.round(((ev.clientY - rect.top) / rect.height) * frameHeight))),
@@ -593,31 +654,31 @@ export function renderHtml(targetId: string): string {
       return (b & 1) | ((b & 4) >> 1) | ((b & 2) << 1);
     }
 
-    img.addEventListener('contextmenu', (e) => e.preventDefault());
+    canvas.addEventListener('contextmenu', (e) => e.preventDefault());
     function sendPointer(ev) {
       const { x, y } = toCoords(ev);
       fetch('/api/pointer', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ x, y, mask: pointerMask }) });
     }
-    img.addEventListener('pointerdown', (ev) => {
+    canvas.addEventListener('pointerdown', (ev) => {
       if (!frameWidth || !frameHeight || !live) return;
       ev.preventDefault();
-      img.setPointerCapture(ev.pointerId);
+      canvas.setPointerCapture(ev.pointerId);
       wrap.focus();
       pointerMask = maskFromButtons(ev.buttons);
       sendPointer(ev);
     });
-    img.addEventListener('pointerup', (ev) => {
+    canvas.addEventListener('pointerup', (ev) => {
       if (pointerMask === 0 || !frameWidth) return;
       pointerMask = maskFromButtons(ev.buttons);
       sendPointer(ev);
     });
-    img.addEventListener('pointercancel', () => {
+    canvas.addEventListener('pointercancel', () => {
       if (pointerMask !== 0) releaseInputs();
     });
-    img.addEventListener('lostpointercapture', () => {
+    canvas.addEventListener('lostpointercapture', () => {
       if (pointerMask !== 0) releaseInputs();
     });
-    img.addEventListener('pointermove', (ev) => {
+    canvas.addEventListener('pointermove', (ev) => {
       if (!frameWidth || !live) return;
       const mask = maskFromButtons(ev.buttons);
       if (mask !== pointerMask) {
@@ -631,7 +692,7 @@ export function renderHtml(targetId: string): string {
       lastMoveSent = Date.now();
       sendPointer(ev);
     });
-    img.addEventListener('wheel', (ev) => {
+    canvas.addEventListener('wheel', (ev) => {
       if (!frameWidth || !live) return;
       ev.preventDefault();
       const { x, y } = toCoords(ev);
