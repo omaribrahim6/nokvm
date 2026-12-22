@@ -12,6 +12,7 @@ All notable changes to `t3nokvm` will be documented in this file.
 - Prompt and focus inspection run in parallel before each input action.
 
 ### Fixed
+- **Admin password prompts can be unlocked over SSH**: `mac_unlock_session` always refused on an unlocked screen, because its focus check needs an Accessibility permission SSH does not have. It now also accepts secure keyboard input held by the frontmost, Apple-signed macOS prompt. This needs no permission and no helper. Password boxes drawn by other processes are still refused.
 - **Works on a Mac with no developer tools**: prompt detection, display size, clipboard and the `pboard` check used `python3` and `swift`, which on a stock Mac are stubs that open an install dialog. Without the Swift helper every input was refused. They now use `osascript` and `perl`, which ship with macOS.
 - **Privacy & Security page is protected again**: the Swift helper never recognised System Settings, so its Privacy & Security switches needed no lease. Input now needs a `protected-prompt` lease while that page is showing, and only then. Other System Settings pages do not. Rebuild the helper with `scripts/setup-macos-host.sh`.
 - **Clipboard text**: accents, Arabic and emoji are no longer corrupted when the controller sends no `LANG`, as on Windows.

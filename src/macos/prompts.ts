@@ -1,3 +1,4 @@
+import type { ExecResult } from "../transport/ssh.js";
 import { shellQuote, type TargetExecutor } from "../transport/target.js";
 
 export interface PromptButton {
@@ -278,73 +279,112 @@ export async function detectProtectedPrompts(
   }
 }
 
+const SECURE_INPUT_MARKER = "--- secure-input ---";
+
 /**
- * Inspects the currently focused macOS application and Accessibility UI element via
- * `t3nokvm-macos inspect-focus`. Always fails closed (`available: false`) if the helper
- * is missing, exits non-zero, or returns invalid output.
+ * Prints the process holding secure keyboard input, one fact per line. macOS turns that on only
+ * while a password field has focus, and reports it without Accessibility permission.
+ */
+const SECURE_INPUT_OWNER_SCRIPT = [
+  `echo; echo "${SECURE_INPUT_MARKER}"`,
+  `pid=$(ioreg -n Root -d1 -w0 | sed -n 's/.*"kCGSSessionSecureInputPID"=\\([0-9]*\\).*/\\1/p' | head -n 1)`,
+  'if [ -n "$pid" ] && codesign --verify -R="anchor apple" "$pid" 2>/dev/null; then echo "$pid"; ps -o comm= -p "$pid"; codesign -dv "$pid" 2>&1 | sed -n "s/^Identifier=//p"; lsappinfo info -only pid "$(lsappinfo front)"; fi',
+].join("; ");
+
+const PROTECTED_AUTH_IDENTIFIERS = new Set([
+  "com.apple.SecurityAgent",
+  "com.apple.loginwindow",
+  "com.apple.CoreServicesUIAgent",
+  "com.apple.UserNotificationCenter",
+  "com.apple.LocalAuthenticationUIAgent",
+  "com.apple.CoreAuthUI",
+  "com.apple.AuthenticationServicesAgent",
+]);
+
+/** Recognises a focused password field of a frontmost, Apple-signed macOS authentication process. */
+function parseSecureInputOwner(output: string): FocusInspectionResult | null {
+  const [pidLine, path, identifier, front] = output.trim().split(/\r?\n/).map((line) => line.trim());
+  const pid = Number(pidLine);
+  if (!pid || !path || !identifier || front !== `"pid"=${pid}`) return null;
+  if (!path.startsWith("/System/Library/") || !PROTECTED_AUTH_IDENTIFIERS.has(identifier)) return null;
+  return {
+    available: true,
+    frontmostApp: path.slice(path.lastIndexOf("/") + 1),
+    frontmostPid: pid,
+    focusedRole: "secure-keyboard-input",
+    isSecureTextField: true,
+    ownedByProtectedAuth: true,
+    verifiedCodeSignature: true,
+    signingIdentifier: identifier,
+  };
+}
+
+/**
+ * Inspects the focused application and UI element via `t3nokvm-macos inspect-focus`. When that is
+ * unavailable, as over SSH without Accessibility permission, a focused password field of a macOS
+ * authentication prompt is still recognised by its secure keyboard input. Anything else fails
+ * closed (`available: false`).
  */
 export async function inspectFocus(exec: TargetExecutor): Promise<FocusInspectionResult> {
   const helperPath = exec.target.macosHelperPath ?? "/usr/local/bin/t3nokvm-macos";
+  const helper = shellQuote(helperPath);
   try {
     const res = await exec.execShell(
-      `if [ -x ${shellQuote(helperPath)} ]; then ${shellQuote(helperPath)} inspect-focus; else exit 127; fi`,
+      `if [ -x ${helper} ]; then ${helper} inspect-focus; s=$?; else s=127; fi; ${SECURE_INPUT_OWNER_SCRIPT}; exit $s`,
       { timeoutMs: 8000 },
     );
-    if (res.exitCode === 127) {
-      return {
-        available: false,
-        frontmostApp: "",
-        frontmostPid: 0,
-        focusedRole: "",
-        isSecureTextField: false,
-        ownedByProtectedAuth: false,
-        error: `Native helper "${helperPath}" is not installed or not executable.`,
-      };
-    }
-    if (res.exitCode !== 0 || !res.stdout.trim().startsWith("{")) {
-      return {
-        available: false,
-        frontmostApp: "",
-        frontmostPid: 0,
-        focusedRole: "",
-        isSecureTextField: false,
-        ownedByProtectedAuth: false,
-        error: (res.stdout + " " + res.stderr).trim() || `inspect-focus exited ${res.exitCode}`,
-      };
-    }
-
-    const parsed = JSON.parse(res.stdout.trim()) as Partial<FocusInspectionResult>;
-    const verifiedCodeSignature =
-      typeof parsed.verifiedCodeSignature === "boolean"
-        ? parsed.verifiedCodeSignature
-        : undefined;
-    const signingIdentifier =
-      typeof parsed.signingIdentifier === "string"
-        ? parsed.signingIdentifier
-        : parsed.signingIdentifier === null
-          ? null
-          : undefined;
-    return {
-      available: parsed.available === true,
-      frontmostApp: typeof parsed.frontmostApp === "string" ? parsed.frontmostApp : "",
-      frontmostPid: typeof parsed.frontmostPid === "number" ? parsed.frontmostPid : 0,
-      focusedRole: typeof parsed.focusedRole === "string" ? parsed.focusedRole : "",
-      isSecureTextField: parsed.isSecureTextField === true,
-      ownedByProtectedAuth:
-        parsed.ownedByProtectedAuth === true && verifiedCodeSignature !== false,
-      verifiedCodeSignature,
-      signingIdentifier,
-      error: typeof parsed.error === "string" ? parsed.error : undefined,
-    };
+    const [helperOutput = "", secureInputOutput = ""] = res.stdout.split(SECURE_INPUT_MARKER);
+    const fromHelper = parseHelperFocus({ ...res, stdout: helperOutput }, helperPath);
+    if (fromHelper.available) return fromHelper;
+    return parseSecureInputOwner(secureInputOutput) ?? fromHelper;
   } catch (err) {
-    return {
-      available: false,
-      frontmostApp: "",
-      frontmostPid: 0,
-      focusedRole: "",
-      isSecureTextField: false,
-      ownedByProtectedAuth: false,
-      error: err instanceof Error ? err.message : String(err),
-    };
+    return unavailableFocus(err instanceof Error ? err.message : String(err));
   }
+}
+
+function unavailableFocus(error: string): FocusInspectionResult {
+  return {
+    available: false,
+    frontmostApp: "",
+    frontmostPid: 0,
+    focusedRole: "",
+    isSecureTextField: false,
+    ownedByProtectedAuth: false,
+    error,
+  };
+}
+
+function parseHelperFocus(res: ExecResult, helperPath: string): FocusInspectionResult {
+  if (res.exitCode === 127) {
+    return unavailableFocus(`Native helper "${helperPath}" is not installed or not executable.`);
+  }
+  if (res.exitCode !== 0 || !res.stdout.trim().startsWith("{")) {
+    return unavailableFocus(
+      (res.stdout + " " + res.stderr).trim() || `inspect-focus exited ${res.exitCode}`,
+    );
+  }
+
+  const parsed = JSON.parse(res.stdout.trim()) as Partial<FocusInspectionResult>;
+  const verifiedCodeSignature =
+    typeof parsed.verifiedCodeSignature === "boolean"
+      ? parsed.verifiedCodeSignature
+      : undefined;
+  const signingIdentifier =
+    typeof parsed.signingIdentifier === "string"
+      ? parsed.signingIdentifier
+      : parsed.signingIdentifier === null
+        ? null
+        : undefined;
+  return {
+    available: parsed.available === true,
+    frontmostApp: typeof parsed.frontmostApp === "string" ? parsed.frontmostApp : "",
+    frontmostPid: typeof parsed.frontmostPid === "number" ? parsed.frontmostPid : 0,
+    focusedRole: typeof parsed.focusedRole === "string" ? parsed.focusedRole : "",
+    isSecureTextField: parsed.isSecureTextField === true,
+    ownedByProtectedAuth:
+      parsed.ownedByProtectedAuth === true && verifiedCodeSignature !== false,
+    verifiedCodeSignature,
+    signingIdentifier,
+    error: typeof parsed.error === "string" ? parsed.error : undefined,
+  };
 }
