@@ -1,3 +1,4 @@
+import { runAsAdmin } from "./admin.js";
 import type { TargetConfig } from "../config/schema.js";
 import { resolveSecret } from "../security/secrets.js";
 import { buildSshBaseArgs, runCommand } from "../transport/ssh.js";
@@ -126,10 +127,10 @@ export async function triggerAuthenticatedReboot(
   ].join("");
 
   const delayFlag = delayMinutes > 0 ? `-delayminutes ${Math.round(delayMinutes)}` : "";
-  const res = await exec.execShell(
-    `sudo -n fdesetup authrestart -inputplist ${delayFlag}`,
-    { stdin: plist, timeoutMs: 15000, nonLogin: true },
-  );
+  const res = await runAsAdmin(exec, `fdesetup authrestart -inputplist ${delayFlag}`, {
+    stdin: plist,
+    timeoutMs: 15000,
+  });
 
   return {
     ok: res.exitCode === 0,

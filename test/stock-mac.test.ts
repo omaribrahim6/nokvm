@@ -91,6 +91,20 @@ describe("Macs without the helper or Xcode Command Line Tools", () => {
   });
 });
 
+describe("recovering the clipboard service", () => {
+  it.each([
+    ["leaves a responsive one alone", "PBOARD_ALREADY_OK", { recovered: 0, warnings: 0 }],
+    ["reports a restart", "PBOARD_VERIFIED_OK", { recovered: 1, warnings: 0 }],
+    ["warns when a restart did not help", "PBOARD_STILL_DEGRADED", { recovered: 0, warnings: 1 }],
+  ])("%s", async (_name, stdout, expected) => {
+    const { exec, scripts } = stockMac({ stdout });
+    const result = await recoverMacServices(exec);
+    expect(result.recovered).toHaveLength(expected.recovered);
+    expect(result.warnings).toHaveLength(expected.warnings);
+    expect(scripts[0]).toMatch(/^if .*pbpaste.*then echo PBOARD_ALREADY_OK; else killall -9 pboard/s);
+  });
+});
+
 describe.skipIf(process.platform === "win32")("withDeadline", () => {
   const run = (seconds: number, command: string, input = "") => {
     try {
