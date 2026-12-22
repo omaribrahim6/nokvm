@@ -1,3 +1,4 @@
+import { runAsAdmin } from "./admin.js";
 import type { TargetExecutor } from "../transport/target.js";
 
 export interface MacPowerCapabilities {
@@ -63,17 +64,17 @@ export async function configureMacPowerResilience(
   const warnings: string[] = [];
 
   if (options.enableAutoRestart) {
-    const r = await exec.execShell("sudo -n pmset -a autorestart 1 2>&1", { timeoutMs: 8000 });
+    const r = await runAsAdmin(exec, "pmset -a autorestart 1", { timeoutMs: 8000 });
     if (r.exitCode === 0) applied.push("pmset -a autorestart 1");
     else warnings.push(`autorestart failed: ${(r.stdout + " " + r.stderr).trim()}`);
   }
   if (options.enableWakeOnLan) {
-    const r = await exec.execShell("sudo -n pmset -a womp 1 2>&1", { timeoutMs: 8000 });
+    const r = await runAsAdmin(exec, "pmset -a womp 1", { timeoutMs: 8000 });
     if (r.exitCode === 0) applied.push("pmset -a womp 1");
     else warnings.push(`womp failed: ${(r.stdout + " " + r.stderr).trim()}`);
   }
   if (options.enableRestartOnFreeze) {
-    const r = await exec.execShell("sudo -n systemsetup -setrestartfreeze on 2>&1", { timeoutMs: 8000 });
+    const r = await runAsAdmin(exec, "systemsetup -setrestartfreeze on", { timeoutMs: 8000 });
     if (r.exitCode === 0) applied.push("systemsetup -setrestartfreeze on");
     else warnings.push(`setrestartfreeze failed: ${(r.stdout + " " + r.stderr).trim()}`);
   }

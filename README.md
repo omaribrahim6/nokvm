@@ -35,7 +35,7 @@ Tested on an Apple Silicon M4 MacBook Air (`Mac16,12`) controlled remotely from 
 | System Settings Privacy toggle + Touch ID `"Use Password..."` | Blocked | **PASS** |
 | Lock Screen capture (`2940x1912`) + brokered unlock | Blocked | **PASS** |
 | Zero-argv Swift `SecKeychainUnlock` + disconnect retention | N/A | **PASS** |
-| Frozen `pboard` (`SIGSTOP`) immunity + watchdog auto-heal (2 failed 2s probes, ~4-5s) | N/A | **PASS** |
+| Frozen `pboard` (`SIGSTOP`): open sessions keep working, new ones say to run `recover`; watchdog auto-heal (2 failed 2s probes, ~4-5s) | N/A | **PASS** |
 | Persistent 4K HiDPI headless display (`CGVirtualDisplay`) | N/A | **PASS** |
 | Persistent incremental RFB streaming (`TargetSession`) | N/A | **PASS** |
 

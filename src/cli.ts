@@ -880,7 +880,7 @@ export async function runCli(argv: string[], io: CliRuntimeIo = {}): Promise<voi
   if (cmd === "unlock") {
     enforcePolicy("unlock-session", "unlock");
     const res = await performBrokeredUnlock(exec, {
-      wakeDisplay: flags.get("wake") === "true",
+      wakeDisplay: flags.get("wake") !== "false",
     });
     stdout(JSON.stringify(res, null, 2));
     return;

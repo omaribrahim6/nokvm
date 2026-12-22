@@ -3,7 +3,12 @@ import { DEFAULT_DRAG_MS, MAX_DRAG_MS, MAX_SCROLL_DELTA } from "../rfb/client.js
 import { downscaleRgba, encodeRgbaToPngAsync } from "../rfb/png.js";
 import { resolveSecret } from "../security/secrets.js";
 import { shellQuote, type TargetExecutor } from "../transport/target.js";
-import { inspectMacHealth, type MacHealthReport } from "./health.js";
+import {
+  inspectMacHealth,
+  isScreenLocked,
+  relocksOnDisconnect,
+  type MacHealthReport,
+} from "./health.js";
 import { inspectFocus, type FocusInspectionResult } from "./prompts.js";
 
 export type CoordinateSpace = "logical" | "framebuffer";
@@ -83,9 +88,11 @@ export interface InputResult {
   backendUsed: "rfb" | "driverkit" | "cgevent";
   action: string;
   details: string;
+  warning?: string;
 }
 
 const MAX_TEXT_LENGTH = 4096;
+const UNLOCK_TIMEOUT_MS = 5000;
 
 function assertFiniteCoordinate(value: number, name: string): void {
   if (typeof value !== "number" || !Number.isFinite(value)) {
@@ -594,7 +601,10 @@ export async function performBrokeredUnlock(
      */
     requireProtectedTarget?: boolean;
     /** Optional test seams for deterministic health & focus verification. */
-    inspectHealthFn?: (exec: TargetExecutor) => Promise<Pick<MacHealthReport, "screenLocked">>;
+    inspectHealthFn?: (
+      exec: TargetExecutor,
+    ) => Promise<Pick<MacHealthReport, "screenLocked" | "restoreMachineState">>;
+    isScreenLockedFn?: (exec: TargetExecutor) => Promise<boolean | null>;
     inspectFocusFn?: (exec: TargetExecutor) => Promise<FocusInspectionResult>;
   } = {},
 ): Promise<InputResult> {
@@ -615,6 +625,17 @@ export async function performBrokeredUnlock(
           `${focus.error ? `, error=${focus.error}` : ""}). Refusing to type brokered password into an unverified window.`,
       );
     }
+  };
+
+  const waitForUnlock = async (): Promise<void> => {
+    const deadline = Date.now() + UNLOCK_TIMEOUT_MS;
+    while (Date.now() < deadline) {
+      if ((await (opts.isScreenLockedFn ?? isScreenLocked)(exec)) === false) return;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    throw new Error(
+      "The password was entered, but the screen is still locked. Check the configured login password and take a screenshot before trying again.",
+    );
   };
 
   const health = await (opts.inspectHealthFn ?? inspectMacHealth)(exec);
@@ -666,12 +687,22 @@ export async function performBrokeredUnlock(
     await client.typeText(password, 25);
     await new Promise((r) => setTimeout(r, 120));
     await client.pressShortcut("return");
+    if (screenLocked) {
+      await client.confirmInput();
+      await waitForUnlock();
+    }
   });
 
   return {
     backendUsed: "rfb",
     action: "unlock-session",
     details: "Injected owner-brokered password + Return via native RFB screensharingd (secret redacted)",
+    ...(screenLocked && relocksOnDisconnect(health)
+      ? {
+          warning:
+            "The screen unlocked, but this Mac locks it again when t3nokvm disconnects. To stop that, run once: t3nokvm recover --restore-state (or mac_recover_services with disableRestoreMachineState: true).",
+        }
+      : {}),
   };
 }
 

@@ -1,3 +1,4 @@
+import { runAsAdmin } from "./admin.js";
 import { shellQuote, withDeadline, type TargetExecutor } from "../transport/target.js";
 
 export interface MacHealthReport {
@@ -77,7 +78,7 @@ export async function inspectMacHealth(exec: TargetExecutor): Promise<MacHealthR
       "Clipboard daemon (pboard) is unresponsive/hung. Run mac_recover_services to restart pboard without rebooting.",
     );
   }
-  if (restoreMachineState !== "0" && restoreMachineState !== "false") {
+  if (relocksOnDisconnect({ restoreMachineState })) {
     issues.push(
       "com.apple.RemoteManagement RestoreMachineState is not disabled (0); disconnecting Screen Sharing may re-lock the Mac and detach Keychain.",
     );
@@ -99,6 +100,21 @@ export async function inspectMacHealth(exec: TargetExecutor): Promise<MacHealthR
     screenLocked,
     issues,
   };
+}
+
+/** By default macOS returns to the locked screen when the last viewer that found it locked leaves. */
+export function relocksOnDisconnect(health: Pick<MacHealthReport, "restoreMachineState">): boolean {
+  return health.restoreMachineState !== "0" && health.restoreMachineState !== "false";
+}
+
+/** Null when the lock state cannot be read. */
+export async function isScreenLocked(exec: TargetExecutor): Promise<boolean | null> {
+  const res = await exec.execShell(
+    'if ioreg -n Root -d1 -a | grep -A1 CGSSessionScreenIsLocked | grep -q "<true/>"; then echo LOCKED; else echo UNLOCKED; fi',
+    { timeoutMs: 5000 },
+  );
+  if (res.stdout.includes("UNLOCKED")) return false;
+  return res.stdout.includes("LOCKED") ? true : null;
 }
 
 export interface ServiceRecoveryResult {
@@ -126,39 +142,41 @@ export async function recoverMacServices(
   const warnings: string[] = [];
 
   if (options.restartPboard ?? true) {
+    // Restarting pboard loses whatever the user has copied, so leave a responsive one alone.
+    const probe = withDeadline(2, "pbpaste >/dev/null");
     const r = await exec.execShell(
-      `killall -9 pboard 2>/dev/null || true; sleep 0.6; ${withDeadline(2, "pbpaste >/dev/null")} && echo PBOARD_VERIFIED_OK || echo PBOARD_STILL_DEGRADED`,
-      { timeoutMs: 8000 },
+      `if ${probe}; then echo PBOARD_ALREADY_OK; else killall -9 pboard 2>/dev/null; sleep 0.6; ${probe} && echo PBOARD_VERIFIED_OK || echo PBOARD_STILL_DEGRADED; fi`,
+      { timeoutMs: 10000 },
     );
     if (r.stdout.includes("PBOARD_VERIFIED_OK")) {
       recovered.push("Restarted pboard and verified responsiveness via pbpaste");
-    } else {
+    } else if (!r.stdout.includes("PBOARD_ALREADY_OK")) {
       warnings.push("Restarted pboard, but pbpaste probe did not verify healthy within 2s");
     }
   }
 
   if (options.restartScreenSharing) {
-    const r = await exec.execShell(
-      "sudo -n launchctl kickstart -k system/com.apple.screensharing 2>&1 || killall ScreenSharingAgent 2>&1 || true",
-      { timeoutMs: 10000 },
-    );
+    const r = await runAsAdmin(exec, "launchctl kickstart -k system/com.apple.screensharing", {
+      timeoutMs: 10000,
+    });
     if (r.exitCode === 0) {
-      recovered.push("Restarted com.apple.screensharing / ScreenSharingAgent");
+      recovered.push("Restarted com.apple.screensharing");
     } else {
-      warnings.push(`Screen Sharing restart needed sudo or failed: ${r.stderr.trim()}`);
+      warnings.push(`Could not restart Screen Sharing: ${r.stderr.trim()}`);
     }
   }
 
   if (options.disableRestoreMachineState) {
-    const r = await exec.execShell(
-      "sudo -n defaults write /Library/Preferences/com.apple.RemoteManagement RestoreMachineState -bool NO 2>&1",
+    const r = await runAsAdmin(
+      exec,
+      "defaults write /Library/Preferences/com.apple.RemoteManagement RestoreMachineState -bool NO",
       { timeoutMs: 8000 },
     );
     if (r.exitCode === 0) {
       recovered.push("Set com.apple.RemoteManagement RestoreMachineState = NO");
     } else {
       warnings.push(
-        `Could not write RestoreMachineState (requires passwordless sudo or owner setup): ${r.stderr.trim()}`,
+        `Could not write RestoreMachineState (needs an administrator account): ${r.stderr.trim()}`,
       );
     }
   }

@@ -1,9 +1,8 @@
 import { EventEmitter } from "node:events";
 import type { TargetConfig } from "../config/schema.js";
 import { RfbClient, type DirtyRect } from "../rfb/client.js";
-import { resolveSecret } from "../security/secrets.js";
-import { openSshTunnel, type ManagedSshTunnel } from "../transport/ssh.js";
-import { assertRfbTransportAllowed, defaultLocalUsername } from "../transport/target.js";
+import type { ManagedSshTunnel } from "../transport/ssh.js";
+import { openRfbConnection } from "../transport/target.js";
 
 export interface StreamFramePayload {
   seq: number;
@@ -289,32 +288,7 @@ export class TargetSession extends EventEmitter {
     let client: RfbClient | null = null;
 
     try {
-      assertRfbTransportAllowed(this.target);
-      let host = this.target.rfbHost;
-      let port = this.target.rfbPort;
-
-      if (this.target.mode === "ssh" && this.target.rfbTunnelOverSsh) {
-        tunnel = await openSshTunnel(this.target, this.target.rfbHost, this.target.rfbPort);
-        this.assertAttemptActive(generation);
-        host = tunnel.localHost;
-        port = tunnel.localPort;
-      }
-
-      const passwordRef = this.target.rfbPasswordRef ?? this.target.loginPasswordRef;
-      const password = passwordRef
-        ? resolveSecret(passwordRef, `RFB password for ${this.target.id}`)
-        : undefined;
-      const username = this.target.rfbUsername ?? this.target.sshUser ?? defaultLocalUsername();
-
-      client = new RfbClient();
-      await client.connect({
-        host,
-        port,
-        username,
-        password,
-        ignoreClipboard: true,
-        allowInsecureAuth: this.target.rfbAllowInsecureAuth ?? false,
-      });
+      ({ client, tunnel } = await openRfbConnection(this.target));
       this.assertAttemptActive(generation);
 
       // Fetch initial full frame immediately so viewers see screen right away
