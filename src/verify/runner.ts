@@ -61,6 +61,36 @@ export function writeArtifact(path: string, data: string | Buffer): void {
   writeFileSync(path, data, { flag: "wx", mode: 0o600 });
 }
 
+const PROBE_JOB = "com.t3nokvm.verify-probe";
+const PROBE_PLIST = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>${PROBE_JOB}</string>
+<key>RunAtLoad</key><true/>
+<key>ProgramArguments</key><array>
+<string>/usr/bin/osascript</string><string>-e</string>
+<string>do shell script "true" with prompt "t3nokvm verify test. Safe to cancel." with administrator privileges</string>
+</array></dict></plist>
+`;
+
+/**
+ * Opens a harmless administrator password prompt on the Mac's screen. It runs as a launchd job in
+ * the desktop session because a prompt requested from an SSH session fails without appearing.
+ */
+async function showProbePrompt(exec: TargetExecutor): Promise<void> {
+  const res = await exec.execShell(
+    'd=$(mktemp -d) && cat > "$d/probe.plist" && launchctl bootstrap "gui/$(id -u)" "$d/probe.plist"; s=$?; rm -rf "$d"; sleep 1.5; exit $s',
+    { stdin: PROBE_PLIST, timeoutMs: 8000 },
+  );
+  if (res.exitCode !== 0) {
+    throw new Error(`Could not open a test prompt in the desktop session: ${res.stderr.trim() || `exit ${res.exitCode}`}`);
+  }
+}
+
+async function dismissProbePrompt(exec: TargetExecutor): Promise<void> {
+  await exec.execShell(`launchctl bootout "gui/$(id -u)/${PROBE_JOB}" 2>/dev/null || true`, { timeoutMs: 4000 });
+}
+
 export async function runMacVerificationSuite(
   exec: TargetExecutor,
   options: RunVerifyOptions,
@@ -213,11 +243,7 @@ export async function runMacVerificationSuite(
       }
 
       try {
-        // Spawn a benign SecurityAgent dialog in background (`osascript` admin prompt)
-        await exec.execShell(
-          `nohup osascript -e 'do shell script "echo t3nokvm-probe" with administrator privileges' >/tmp/t3nokvm-sa-probe.log 2>&1 & sleep 1.5`,
-          { timeoutMs: 8000 },
-        );
+        await showProbePrompt(exec);
         const inspected = await inspectActivePrompts(exec);
         const saPrompt = inspected.prompts.find((p) => p.kind === "security-agent");
         const beforeCap = await captureScreenshot(exec, false);
@@ -266,9 +292,7 @@ export async function runMacVerificationSuite(
       } catch (err) {
         trials.push({ backend, status: "fail", evidence: String(err) });
       } finally {
-        await exec
-          .execShell("pkill -f 't3nokvm-probe' 2>/dev/null || true", { timeoutMs: 4000 })
-          .catch(() => undefined);
+        await dismissProbePrompt(exec).catch(() => undefined);
       }
     }
 
