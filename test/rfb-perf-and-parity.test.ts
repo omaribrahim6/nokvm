@@ -283,7 +283,7 @@ describe("PNG async encoder, opaque Up filter, and Retina 2x fast downscale", ()
 });
 
 describe("RfbClient dirtyRect tracking & compositing pixel parity", () => {
-  it("tracks exact dirty bounding box across Raw, Zlib, and CopyRect and composites patches identically to full frame", async () => {
+  it("tracks each dirty region across Raw, Zlib, and CopyRect and composites patches identically to full frame", async () => {
     const W = 64;
     const H = 48;
     const base = makePatternRgba(W, H, 1);
@@ -306,7 +306,7 @@ describe("RfbClient dirtyRect tracking & compositing pixel parity", () => {
     const initUp = await client.readNextUpdate(5000);
     expect(initUp.updated).toBe(true);
     expect(initUp.resized).toBe(false);
-    expect(initUp.dirtyRect).toEqual({ x: 0, y: 0, width: W, height: H });
+    expect(initUp.dirtyRects).toEqual([{ x: 0, y: 0, width: W, height: H }]);
 
     const initialDecoded = decodePngToRgba((await client.snapshotAsync()).png);
     const canvas = Buffer.from(initialDecoded.rgba);
@@ -322,20 +322,14 @@ describe("RfbClient dirtyRect tracking & compositing pixel parity", () => {
     const inc1 = await client.readNextUpdate(5000);
     expect(inc1.updated).toBe(true);
     expect(inc1.resized).toBe(false);
-    // Bounding box of (4..14, 6..14) U (20..32, 12..22) = (4, 6, 28, 16)
-    expect(inc1.dirtyRect).toEqual({ x: 4, y: 6, width: 28, height: 16 });
-
-    const patch1Png = await client.encodeRectToPngAsync(inc1.dirtyRect!);
-    const patch1Dec = decodePngToRgba(patch1Png);
-    compositeRgba(
-      canvas,
-      W,
-      patch1Dec.rgba,
-      inc1.dirtyRect!.x,
-      inc1.dirtyRect!.y,
-      inc1.dirtyRect!.width,
-      inc1.dirtyRect!.height,
-    );
+    expect(inc1.dirtyRects).toEqual([
+      { x: 4, y: 6, width: 10, height: 8 },
+      { x: 20, y: 12, width: 12, height: 10 },
+    ]);
+    for (const d of inc1.dirtyRects) {
+      const patch = decodePngToRgba(await client.encodeRectToPngAsync(d));
+      compositeRgba(canvas, W, patch.rgba, d.x, d.y, d.width, d.height);
+    }
 
     // CopyRect incremental update
     srv.pushIncremental(
@@ -343,19 +337,10 @@ describe("RfbClient dirtyRect tracking & compositing pixel parity", () => {
     );
     await client.requestUpdate(true);
     const inc2 = await client.readNextUpdate(5000);
-    expect(inc2.dirtyRect).toEqual({ x: 34, y: 24, width: 16, height: 12 });
-
-    const patch2Png = await client.encodeRectToPngAsync(inc2.dirtyRect!);
-    const patch2Dec = decodePngToRgba(patch2Png);
-    compositeRgba(
-      canvas,
-      W,
-      patch2Dec.rgba,
-      inc2.dirtyRect!.x,
-      inc2.dirtyRect!.y,
-      inc2.dirtyRect!.width,
-      inc2.dirtyRect!.height,
-    );
+    expect(inc2.dirtyRects).toEqual([{ x: 34, y: 24, width: 16, height: 12 }]);
+    const copied = inc2.dirtyRects[0]!;
+    const patch2Dec = decodePngToRgba(await client.encodeRectToPngAsync(copied));
+    compositeRgba(canvas, W, patch2Dec.rgba, copied.x, copied.y, copied.width, copied.height);
 
     // Composited canvas MUST be 100% pixel-exact with a fresh full-frame PNG decode
     const fullFinal = decodePngToRgba((await client.snapshotAsync()).png);

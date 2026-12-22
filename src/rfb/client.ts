@@ -54,7 +54,8 @@ export interface RfbUpdateEvent {
   updated: boolean;
   resized: boolean;
   rectCount: number;
-  dirtyRect?: DirtyRect;
+  /** Regions whose pixels actually changed. Apple's server often resends identical pixels. */
+  dirtyRects: DirtyRect[];
 }
 
 const SEC_NONE = 1;
@@ -80,7 +81,8 @@ export const MAX_SCROLL_DELTA = 50;
 /** Zlib's 16 KiB default splits a Retina frame into over 1300 chunks. */
 const INFLATE_CHUNK_BYTES = 1024 * 1024;
 const EMPTY_BUFFER = Buffer.alloc(0);
-const IS_LITTLE_ENDIAN = endianness() === "LE";
+/** Sets the fourth byte of an RGBA pixel read as a native 32-bit integer. */
+const OPAQUE_ALPHA = endianness() === "LE" ? 0xff000000 | 0 : 0xff;
 
 export const MAX_BUFFERED_SOCKET_BYTES = MAX_BUFFERED_BYTES;
 
@@ -281,7 +283,8 @@ export class RfbClient {
   public serverVersion = "";
   public securityTypeUsed = 0;
   private framebuffer: Buffer = Buffer.alloc(0);
-  private fb32: Uint32Array | null = null;
+  /** The framebuffer viewed as one signed 32-bit integer per pixel. */
+  private fb32 = new Int32Array(0);
   private ignoreClipboard = true;
   private clipboardMessagesIgnored = 0;
   private heldKeysyms = new Set<number>();
@@ -522,15 +525,8 @@ export class RfbClient {
   }
 
   private allocateFramebuffer(width: number, height: number): void {
-    this.framebuffer = Buffer.alloc(width * height * 4, 0);
-    this.fb32 =
-      IS_LITTLE_ENDIAN && (this.framebuffer.byteOffset & 3) === 0
-        ? new Uint32Array(
-            this.framebuffer.buffer,
-            this.framebuffer.byteOffset,
-            this.framebuffer.byteLength >>> 2,
-          )
-        : null;
+    this.fb32 = new Int32Array(width * height);
+    this.framebuffer = Buffer.from(this.fb32.buffer);
   }
 
   snapshot(options?: PngEncodeOptions): RfbFrame {
@@ -652,22 +648,7 @@ export class RfbClient {
         throw new Error(`RFB FramebufferUpdate rectangle count ${numRects} exceeds ${MAX_RECTS}.`);
       }
       let resized = false;
-      let minX = Infinity;
-      let minY = Infinity;
-      let maxX = 0;
-      let maxY = 0;
-
-      const expandDirty = (rx: number, ry: number, rw: number, rh: number): void => {
-        const x0 = Math.max(0, rx);
-        const y0 = Math.max(0, ry);
-        const x1 = Math.min(this.width, rx + rw);
-        const y1 = Math.min(this.height, ry + rh);
-        if (x1 <= x0 || y1 <= y0) return;
-        if (x0 < minX) minX = x0;
-        if (y0 < minY) minY = y0;
-        if (x1 > maxX) maxX = x1;
-        if (y1 > maxY) maxY = y1;
-      };
+      let dirtyRects: DirtyRect[] = [];
 
       for (let i = 0; i < numRects; i++) {
         const rectHdr = await reader.readExact(12, remainingMs());
@@ -683,16 +664,13 @@ export class RfbClient {
           this.height = h;
           this.allocateFramebuffer(w, h);
           resized = true;
-          minX = 0;
-          minY = 0;
-          maxX = w;
-          maxY = h;
+          dirtyRects = [{ x: 0, y: 0, width: w, height: h }];
         } else if (encoding === ENC_RAW) {
           validateRectBounds(this.width, this.height, x, y, w, h);
           const pixelBytes = w * h * 4;
           const pixels = await reader.readExact(pixelBytes, remainingMs());
-          this.blitRaw(pixels, x, y, w, h);
-          expandDirty(x, y, w, h);
+          const changed = this.blitRaw(pixels, x, y, w, h);
+          if (changed) dirtyRects.push(changed);
         } else if (encoding === ENC_ZLIB) {
           validateRectBounds(this.width, this.height, x, y, w, h);
           const zlen = (await reader.readExact(4, remainingMs())).readUInt32BE(0);
@@ -702,8 +680,8 @@ export class RfbClient {
           }
           const zdata = await reader.readExact(zlen, remainingMs());
           const pixels = await this.inflateZlibChunk(zdata, w * h * 4, remainingMs());
-          this.blitRaw(pixels, x, y, w, h);
-          expandDirty(x, y, w, h);
+          const changed = this.blitRaw(pixels, x, y, w, h);
+          if (changed) dirtyRects.push(changed);
         } else if (encoding === ENC_COPYRECT) {
           validateRectBounds(this.width, this.height, x, y, w, h);
           const src = await reader.readExact(4, remainingMs());
@@ -711,24 +689,19 @@ export class RfbClient {
           const sy = src.readUInt16BE(2);
           validateRectBounds(this.width, this.height, sx, sy, w, h);
           this.copyRect(sx, sy, x, y, w, h);
-          expandDirty(x, y, w, h);
+          dirtyRects.push({ x, y, width: w, height: h });
         } else {
           throw new Error(`Unsupported RFB rectangle encoding: ${encoding}`);
         }
       }
 
-      const dirtyRect =
-        minX < maxX && minY < maxY
-          ? { x: minX, y: minY, width: maxX - minX, height: maxY - minY }
-          : undefined;
-
       return {
         width: this.width,
         height: this.height,
-        updated: dirtyRect !== undefined || resized,
+        updated: dirtyRects.length > 0,
         resized,
         rectCount: numRects,
-        ...(dirtyRect ? { dirtyRect } : {}),
+        dirtyRects,
       };
     } else if (msgType === 1) {
       // SetColourMapEntries
@@ -784,72 +757,36 @@ export class RfbClient {
     return this.captureFrame(timeoutMs);
   }
 
-  private blitRaw(pixels: Buffer, x: number, y: number, w: number, h: number): void {
-    const copyW = Math.max(0, Math.min(w, this.width - x));
-    const copyH = Math.max(0, Math.min(h, this.height - y));
-    if (copyW === 0 || copyH === 0) return;
-
-    // Single-pass 32-bit copy + opaque alpha mask on little-endian aligned buffers.
+  /**
+   * Copies server pixels into the framebuffer as opaque RGBA and returns the bounding box of the
+   * pixels that differ from what was there, or null when the server resent an identical region.
+   */
+  private blitRaw(pixels: Buffer, x: number, y: number, w: number, h: number): DirtyRect | null {
     const fb32 = this.fb32;
-    if (fb32 !== null && (pixels.byteOffset & 3) === 0 && (pixels.byteLength & 3) === 0) {
-      const src32 = new Uint32Array(
-        pixels.buffer,
-        pixels.byteOffset,
-        pixels.byteLength >>> 2,
-      );
-      if (x === 0 && w === this.width && copyW === this.width) {
-        let dst = y * this.width;
-        let src = 0;
-        const end = copyH * this.width;
-        const end4 = end - 3;
-        while (src < end4) {
-          fb32[dst] = src32[src]! | 0xff000000;
-          fb32[dst + 1] = src32[src + 1]! | 0xff000000;
-          fb32[dst + 2] = src32[src + 2]! | 0xff000000;
-          fb32[dst + 3] = src32[src + 3]! | 0xff000000;
-          dst += 4;
-          src += 4;
-        }
-        while (src < end) {
-          fb32[dst++] = src32[src++]! | 0xff000000;
-        }
-        return;
+    const fbWidth = this.width;
+    const src32 = viewAsInt32(pixels);
+    let minX = w;
+    let maxX = -1;
+    let minY = -1;
+    let maxY = -1;
+    for (let row = 0; row < h; row++) {
+      const src = row * w;
+      const dst = (y + row) * fbWidth + x;
+      let left = 0;
+      while (left < w && fb32[dst + left] === (src32[src + left]! | OPAQUE_ALPHA)) left++;
+      if (left === w) continue;
+      let right = w - 1;
+      while (fb32[dst + right] === (src32[src + right]! | OPAQUE_ALPHA)) right--;
+      for (let i = left; i <= right; i++) {
+        fb32[dst + i] = src32[src + i]! | OPAQUE_ALPHA;
       }
-
-      const fbWidth = this.width;
-      for (let row = 0; row < copyH; row++) {
-        let dst = (y + row) * fbWidth + x;
-        let src = row * w;
-        const srcEnd = src + copyW;
-        const srcEnd4 = srcEnd - 3;
-        while (src < srcEnd4) {
-          fb32[dst] = src32[src]! | 0xff000000;
-          fb32[dst + 1] = src32[src + 1]! | 0xff000000;
-          fb32[dst + 2] = src32[src + 2]! | 0xff000000;
-          fb32[dst + 3] = src32[src + 3]! | 0xff000000;
-          dst += 4;
-          src += 4;
-        }
-        while (src < srcEnd) {
-          fb32[dst++] = src32[src++]! | 0xff000000;
-        }
-      }
-      return;
+      if (left < minX) minX = left;
+      if (right > maxX) maxX = right;
+      if (minY < 0) minY = row;
+      maxY = row;
     }
-
-    const fbStride = this.width * 4;
-    const rowBytes = w * 4;
-    const copyBytes = copyW * 4;
-    for (let row = 0; row < copyH; row++) {
-      const dstY = y + row;
-      const srcOffset = row * rowBytes;
-      const dstOffset = dstY * fbStride + x * 4;
-      pixels.copy(this.framebuffer, dstOffset, srcOffset, srcOffset + copyBytes);
-      // The server's 4th byte is padding; the framebuffer is always opaque.
-      for (let a = dstOffset + 3; a < dstOffset + copyBytes; a += 4) {
-        this.framebuffer[a] = 255;
-      }
-    }
+    if (minY < 0) return null;
+    return { x: x + minX, y: y + minY, width: maxX - minX + 1, height: maxY - minY + 1 };
   }
 
   private copyRect(sx: number, sy: number, dx: number, dy: number, w: number, h: number): void {
@@ -1158,6 +1095,15 @@ export class RfbClient {
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Views pixel bytes as 32-bit integers, copying only when the bytes are not 4-byte aligned. */
+function viewAsInt32(bytes: Buffer): Int32Array {
+  if ((bytes.byteOffset & 3) === 0) {
+    return new Int32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength >>> 2);
+  }
+  const aligned = new Uint8Array(bytes);
+  return new Int32Array(aligned.buffer, 0, aligned.byteLength >>> 2);
 }
 
 /** Returns a function giving the milliseconds left, throwing once the deadline has passed. */

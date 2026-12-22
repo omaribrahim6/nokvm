@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { T3NoKVMConfigSchema, TargetConfigSchema } from "../src/config/schema.js";
 import { getAuditLogPath, saveConfig } from "../src/config/store.js";
 import { RfbClient } from "../src/rfb/client.js";
-import { TargetSession } from "../src/runtime/target-session.js";
+import { addDirtyRect, TargetSession, type StreamPatchPayload } from "../src/runtime/target-session.js";
 import { startWebUiServer } from "../src/ui/server.js";
 import {
   makePatternRgba,
@@ -159,6 +159,78 @@ describe("Web KVM viewer that stops reading", () => {
       res.resume();
     });
     expect(seen.length).toBeLessThan(updates);
+  });
+});
+
+describe("Updates that barely change the screen", () => {
+  it("reports only changed pixels, and nothing when the server resends an identical region", async () => {
+    const [w, h] = [40, 30];
+    const base = makePatternRgba(w, h);
+    const edited = Buffer.from(base);
+    for (const [x, y] of [[7, 5], [12, 9]] as const) edited[(y * w + x) * 4]! ^= 0xff;
+    const full = (pixels: Buffer) =>
+      rfbUpdateMsg([{ kind: "raw", x: 0, y: 0, w, h, pixels }]);
+    const rfb = await startScriptedRfbServer(w, h, full(base));
+    cleanups.push(() => rfb.close());
+    const client = new RfbClient();
+    cleanups.push(() => client.close());
+    await client.connect({ host: "127.0.0.1", port: rfb.port, allowInsecureAuth: true });
+    await client.requestUpdate(false);
+    await client.readNextUpdate();
+
+    rfb.pushIncremental(full(base));
+    await client.requestUpdate(true);
+    expect(await client.readNextUpdate()).toMatchObject({ updated: false, dirtyRects: [] });
+
+    rfb.pushIncremental(full(edited));
+    await client.requestUpdate(true);
+    const update = await client.readNextUpdate();
+    expect(update.dirtyRects).toEqual([{ x: 7, y: 5, width: 6, height: 5 }]);
+    expect(client.snapshot().rgba.equals(edited)).toBe(true);
+  });
+
+  it("sends changes in opposite corners as two small patches instead of the whole screen", async () => {
+    const [w, h] = [200, 200];
+    const rfb = await startScriptedRfbServer(
+      w,
+      h,
+      rfbUpdateMsg([{ kind: "raw", x: 0, y: 0, w, h, pixels: Buffer.alloc(w * h * 4) }]),
+    );
+    cleanups.push(() => rfb.close());
+    const target = TargetConfigSchema.parse({
+      id: "corners",
+      host: "127.0.0.1",
+      rfbPort: rfb.port,
+      rfbTunnelOverSsh: false,
+      rfbAllowInsecureAuth: true,
+    });
+    const session = new TargetSession(target);
+    cleanups.push(() => session.close());
+    let frames = 0;
+    const patches: StreamPatchPayload[] = [];
+    session.on("frame", () => frames++);
+    session.on("patch", (p: StreamPatchPayload) => patches.push(p));
+    await session.ensureConnected();
+    const pixels = Buffer.alloc(10 * 10 * 4, 200);
+    rfb.pushIncremental(rfbUpdateMsg([{ kind: "raw", x: 0, y: 0, w: 10, h: 10, pixels }]));
+    rfb.pushIncremental(rfbUpdateMsg([{ kind: "raw", x: 190, y: 190, w: 10, h: 10, pixels }]));
+    await expect.poll(() => patches.length).toBe(2);
+    expect(patches.map(({ x, y, width, height }) => [x, y, width, height])).toEqual([
+      [0, 0, 10, 10],
+      [190, 190, 10, 10],
+    ]);
+    expect(patches[1]!.seq).toBeGreaterThan(patches[0]!.seq);
+    expect(frames).toBe(1);
+  });
+
+  it("merges neighbouring regions and collapses a long list into one", () => {
+    const at = (x: number, y: number) => ({ x, y, width: 10, height: 10 });
+    expect([at(0, 0), at(10, 0), at(20, 0)].reduce(addDirtyRect, [])).toEqual([
+      { x: 0, y: 0, width: 30, height: 10 },
+    ]);
+    const scattered = Array.from({ length: 17 }, (_, i) => at(i * 100, i * 100));
+    expect(scattered.slice(0, 16).reduce(addDirtyRect, [])).toHaveLength(16);
+    expect(scattered.reduce(addDirtyRect, [])).toEqual([{ x: 0, y: 0, width: 1610, height: 1610 }]);
   });
 });
 
