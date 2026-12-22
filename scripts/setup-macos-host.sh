@@ -53,10 +53,9 @@ if xcode-select -p >/dev/null 2>&1 && command -v swift >/dev/null 2>&1 && [ -d "
   sudo install -m 0755 -o root -g wheel "$HELPER_SRC" /usr/local/bin/t3nokvm-macos
   echo "    [OK] Installed /usr/local/bin/t3nokvm-macos"
 else
-  echo "    [ACTION NEEDED] Install Xcode Command Line Tools: xcode-select --install"
-  echo "                    Then re-run this script. Without them there is no t3nokvm-macos helper and no python3,"
-  echo "                    so protected-prompt detection fails closed (every input needs a protected-prompt lease),"
-  echo "                    and the pboard probe and clipboard tools stop working."
+  echo "    [OPTIONAL] Screen, input, prompt detection and clipboard work without the t3nokvm-macos helper."
+  echo "               For focus checks, prompt button positions and virtual displays, install Xcode Command"
+  echo "               Line Tools (xcode-select --install), then re-run this script."
 fi
 
 # 5. Check Apple Silicon macOS 26+ pre-boot FileVault SSH unlock capability

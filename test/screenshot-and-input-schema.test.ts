@@ -42,7 +42,7 @@ describe("captureScreenshot logical downscale", () => {
     return {
       target: TargetConfigSchema.parse({ id: `mac-${Math.random()}`, mode: "ssh", host: "10.0.0.7" }),
       execShell: async (script: string) => ({
-        stdout: script.includes("CGDisplayPixelsWide") ? "2 1\n" : "",
+        stdout: script.includes("CGDisplayBounds") ? "2 1\n" : "",
         stderr: "",
         exitCode: 0,
       }),
@@ -81,7 +81,7 @@ describe("captureScreenshot logical downscale", () => {
       target: TargetConfigSchema.parse({ id: `mac-${Math.random()}`, mode: "ssh", host: "10.0.0.7" }),
       execShell: async (script: string, options?: { maxOutputBytes?: number }) => {
         calls.push({ script, options });
-        if (script.includes("CGDisplayPixelsWide")) return { stdout: "2 1\n", stderr: "", exitCode: 0 };
+        if (script.includes("CGDisplayBounds")) return { stdout: "2 1\n", stderr: "", exitCode: 0 };
         return { stdout: JSON.stringify({ width: 4, height: 2, pngBase64: png }), stderr: "", exitCode: 0 };
       },
     } as unknown as TargetExecutor;

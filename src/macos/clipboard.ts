@@ -1,6 +1,21 @@
-import { shellQuote, type TargetExecutor } from "../transport/target.js";
+import { withDeadline, type TargetExecutor } from "../transport/target.js";
+import type { ExecResult } from "../transport/ssh.js";
 
 const MAX_CLIPBOARD_BYTES = 64 * 1024;
+const CLIPBOARD_DEADLINE_SECONDS = 2;
+
+/** pbcopy and pbpaste corrupt non-ASCII text unless the locale says UTF-8. */
+function clipboardCommand(command: string): string {
+  return withDeadline(CLIPBOARD_DEADLINE_SECONDS, `export LC_ALL= LC_CTYPE=UTF-8; ${command}`);
+}
+
+function clipboardError(action: "pull" | "push", res: ExecResult): Error {
+  const reason =
+    res.exitCode === 124
+      ? `pboard timed out after ${CLIPBOARD_DEADLINE_SECONDS}s (pasteboard service may be hung)`
+      : res.stderr.trim() || `exit ${res.exitCode}`;
+  return new Error(`Clipboard ${action} failed: ${reason}`);
+}
 
 /**
  * Explicit, isolated clipboard push/pull with strict 2-second deadline.
@@ -15,22 +30,8 @@ export async function pullMacClipboard(
     throw new Error("Clipboard maxBytes must be a positive integer.");
   }
   const limit = Math.min(maxBytes, MAX_CLIPBOARD_BYTES);
-  const py = [
-    "import subprocess, sys",
-    "try:",
-    `    r = subprocess.run(['/bin/sh', '-c', 'pbpaste | head -c ${limit}'], timeout=2, capture_output=True)`,
-    "    if r.returncode != 0: sys.exit(r.returncode)",
-    `    data = r.stdout[:${limit}]`,
-    "    sys.stdout.buffer.write(data)",
-    "except subprocess.TimeoutExpired:",
-    "    sys.stderr.write('pboard timed out after 2s (pasteboard service may be hung)')",
-    "    sys.exit(124)",
-  ].join("\n");
-
-  const res = await exec.execShell(`python3 -c ${shellQuote(py)}`, { timeoutMs: 5000 });
-  if (res.exitCode !== 0) {
-    throw new Error(`Clipboard pull failed: ${res.stderr.trim() || `exit ${res.exitCode}`}`);
-  }
+  const res = await exec.execShell(clipboardCommand(`pbpaste | head -c ${limit}`), { timeoutMs: 5000 });
+  if (res.exitCode !== 0) throw clipboardError("pull", res);
   const truncated = Buffer.byteLength(res.stdout, "utf8") >= limit;
   return { ok: true, text: res.stdout, truncated };
 }
@@ -44,23 +45,7 @@ export async function pushMacClipboard(
     throw new Error(`Clipboard payload exceeds ${MAX_CLIPBOARD_BYTES} byte limit (got ${bytes}).`);
   }
 
-  const py = [
-    "import subprocess, sys",
-    "data = sys.stdin.buffer.read()",
-    "try:",
-    "    r = subprocess.run(['pbcopy'], input=data, timeout=2, capture_output=True)",
-    "    if r.returncode != 0: sys.exit(r.returncode)",
-    "except subprocess.TimeoutExpired:",
-    "    sys.stderr.write('pboard timed out after 2s (pasteboard service may be hung)')",
-    "    sys.exit(124)",
-  ].join("\n");
-
-  const res = await exec.execShell(`python3 -c ${shellQuote(py)}`, {
-    stdin: text,
-    timeoutMs: 5000,
-  });
-  if (res.exitCode !== 0) {
-    throw new Error(`Clipboard push failed: ${res.stderr.trim() || `exit ${res.exitCode}`}`);
-  }
+  const res = await exec.execShell(clipboardCommand("pbcopy"), { stdin: text, timeoutMs: 5000 });
+  if (res.exitCode !== 0) throw clipboardError("push", res);
   return { ok: true, byteLength: bytes };
 }

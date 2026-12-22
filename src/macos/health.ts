@@ -1,4 +1,4 @@
-import { shellQuote, type TargetExecutor } from "../transport/target.js";
+import { shellQuote, withDeadline, type TargetExecutor } from "../transport/target.js";
 
 export interface MacHealthReport {
   hostname: string;
@@ -31,7 +31,7 @@ export async function inspectMacHealth(exec: TargetExecutor): Promise<MacHealthR
     `if lsof -nP -iTCP:${rfbPort} -sTCP:LISTEN >/dev/null 2>&1 || nc -z 127.0.0.1 ${rfbPort} >/dev/null 2>&1; then echo "RFB_LISTEN=true"; else echo "RFB_LISTEN=false"; fi`,
     'PBPID=$(pgrep -x pboard | head -n 1 || true); echo "PBOARD_PID=$PBPID"',
     // Probe pboard with a short timeout so a hung pboard is detected immediately without wedging!
-    'if python3 -c "import subprocess, sys; r = subprocess.run([\'pbpaste\'], timeout=2, capture_output=True); sys.exit(r.returncode)" 2>/dev/null; then echo "PBOARD_OK=true"; else echo "PBOARD_OK=false"; fi',
+    `if ${withDeadline(2, "pbpaste >/dev/null")}; then echo "PBOARD_OK=true"; else echo "PBOARD_OK=false"; fi`,
     'echo "RESTORE_STATE=$(defaults read /Library/Preferences/com.apple.RemoteManagement RestoreMachineState 2>/dev/null || echo unset)"',
     'if systemextensionsctl list 2>/dev/null | grep -q "Karabiner-DriverKit-VirtualHIDDevice.*activated enabled"; then echo "KARABINER_ACTIVE=true"; else echo "KARABINER_ACTIVE=false"; fi',
     `if [ -x ${shellQuote(helperPath)} ]; then echo "HELPER_OK=true"; else echo "HELPER_OK=false"; fi`,
@@ -127,7 +127,7 @@ export async function recoverMacServices(
 
   if (options.restartPboard ?? true) {
     const r = await exec.execShell(
-      "killall -9 pboard 2>/dev/null || true; sleep 0.6; python3 -c \"import subprocess, sys; r = subprocess.run(['pbpaste'], timeout=2, capture_output=True); sys.exit(r.returncode)\" 2>/dev/null && echo PBOARD_VERIFIED_OK || echo PBOARD_STILL_DEGRADED",
+      `killall -9 pboard 2>/dev/null || true; sleep 0.6; ${withDeadline(2, "pbpaste >/dev/null")} && echo PBOARD_VERIFIED_OK || echo PBOARD_STILL_DEGRADED`,
       { timeoutMs: 8000 },
     );
     if (r.stdout.includes("PBOARD_VERIFIED_OK")) {

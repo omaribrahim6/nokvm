@@ -146,7 +146,7 @@ describe("writeArtifact", () => {
 });
 
 describe("runMacVerificationSuite SecurityAgent scenario", () => {
-  it("cleans up the probe process even when a trial is blocked", async () => {
+  it("shows the probe in the desktop session and cleans it up even when a trial is blocked", async () => {
     const scripts: string[] = [];
     const png = encodeRgbaToPng(new Uint8Array(4).fill(255), 1, 1);
     const exec = {
@@ -183,6 +183,7 @@ describe("runMacVerificationSuite SecurityAgent scenario", () => {
       "cgevent",
       "rfb",
     ]);
-    expect(scripts.filter((s) => s.includes("pkill -f 't3nokvm-probe'"))).toHaveLength(2);
+    expect(scripts.filter((s) => s.includes('launchctl bootstrap "gui/$(id -u)"'))).toHaveLength(2);
+    expect(scripts.filter((s) => s.includes('launchctl bootout "gui/$(id -u)/'))).toHaveLength(2);
   });
 });

@@ -9,6 +9,10 @@ All notable changes to `t3nokvm` will be documented in this file.
 - Prompt and focus inspection run in parallel before each input action.
 
 ### Fixed
+- **Works on a Mac with no developer tools**: prompt detection, display size, clipboard and the `pboard` check used `python3` and `swift`, which on a stock Mac are stubs that open an install dialog. Without the Swift helper every input was refused. They now use `osascript` and `perl`, which ship with macOS.
+- **Privacy & Security page is protected again**: the Swift helper never recognised System Settings, so its Privacy & Security switches needed no lease. Input now needs a `protected-prompt` lease while that page is showing, and only then. Other System Settings pages do not. Rebuild the helper with `scripts/setup-macos-host.sh`.
+- **Clipboard text**: accents, Arabic and emoji are no longer corrupted when the controller sends no `LANG`, as on Windows.
+- **`verify` password prompt scenario**: the test prompt opens in the Mac's desktop session. Started over SSH, it never appeared and the scenario always reported `blocked`.
 - **Web KVM stream dropped on real screens**: a viewer was disconnected as soon as one frame exceeded Node's socket buffer, so any normal-size desktop never streamed. Slow viewers now skip outdated frames and resync with the newest one; only a viewer that stops reading is disconnected.
 - **Large Zlib rectangles**: the size limit follows the rectangle's dimensions instead of a flat 1 MiB, so detailed full-screen updates no longer kill the connection.
 - **Idle desktops**: an unchanged screen no longer times out and reconnects every 60 seconds. The client probes the server with a 1x1 refresh and disconnects only if it does not answer.

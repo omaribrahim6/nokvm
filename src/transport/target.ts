@@ -14,6 +14,18 @@ export function shellQuote(arg: string): string {
   return `'${arg.replace(/'/g, "'\\''")}'`;
 }
 
+/**
+ * Wraps a Mac shell command so it and its children are killed after `seconds`, exiting 124. Uses
+ * perl because macOS has no `timeout`, and its python3 is a stub until Xcode tools are installed.
+ */
+export function withDeadline(seconds: number, command: string): string {
+  const perl =
+    "my $s = shift; my $p = fork; exit 127 unless defined $p; " +
+    "if (!$p) { setpgrp; exec @ARGV; exit 127 } " +
+    "$SIG{ALRM} = sub { kill 9, -$p; exit 124 }; alarm $s; waitpid $p, 0; exit($? & 127 ? 1 : $? >> 8)";
+  return `/usr/bin/perl -e ${shellQuote(perl)} ${seconds} /bin/sh -c ${shellQuote(command)}`;
+}
+
 function isLoopbackRfbHost(host: string): boolean {
   const normalized = host.trim().toLowerCase();
   if (normalized === "localhost" || normalized === "::1" || normalized === "[::1]") {

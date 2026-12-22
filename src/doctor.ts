@@ -28,7 +28,7 @@ export function formatDoctorChecklist(input: DoctorInput): { lines: string[]; fa
   checks.push(
     health.pboardHealthy
       ? ["OK", "Clipboard daemon (pboard) responds"]
-      : ["FAIL", "Clipboard daemon (pboard) did not respond. Run `t3nokvm recover` (or install Xcode Command Line Tools if python3 is missing)."],
+      : ["FAIL", "Clipboard daemon (pboard) did not respond. Run `t3nokvm recover`."],
   );
   checks.push(
     health.restoreMachineState === "0" || health.restoreMachineState === "false"
@@ -38,7 +38,7 @@ export function formatDoctorChecklist(input: DoctorInput): { lines: string[]; fa
   checks.push(
     health.macosHelperAvailable
       ? ["OK", "t3nokvm-macos helper is installed"]
-      : ["WARN", "t3nokvm-macos helper is missing: AX focus and prompt button inspection are off, and input needs a protected-prompt lease if the python3 prompt fallback fails. Run scripts/setup-macos-host.sh on the Mac."],
+      : ["WARN", "t3nokvm-macos helper is missing: password-field focus checks, prompt button positions, session unlock on an unlocked screen, and virtual displays are off. Screen, input and prompt detection still work. Run scripts/setup-macos-host.sh on the Mac."],
   );
 
   if ("error" in input.keychain) {

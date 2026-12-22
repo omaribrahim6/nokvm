@@ -30,6 +30,12 @@ export const SCK_SCREENSHOT_MAX_OUTPUT_BYTES = 32 * 1024 * 1024;
 
 const logicalSizeCache = new Map<string, { width: number; height: number; expiresAt: number }>();
 
+const MAIN_DISPLAY_SIZE_JXA = `
+ObjC.import("CoreGraphics");
+const bounds = $.CGDisplayBounds($.CGMainDisplayID());
+bounds.size.width + " " + bounds.size.height;
+`;
+
 export async function getLogicalDisplaySize(
   exec: TargetExecutor,
 ): Promise<{ width: number; height: number } | null> {
@@ -38,7 +44,7 @@ export async function getLogicalDisplaySize(
     return { width: cached.width, height: cached.height };
   }
   const res = await exec.execShell(
-    `swift -e 'import CoreGraphics; print(CGDisplayPixelsWide(CGMainDisplayID()), CGDisplayPixelsHigh(CGMainDisplayID()))' 2>/dev/null || true`,
+    `/usr/bin/osascript -l JavaScript -e ${shellQuote(MAIN_DISPLAY_SIZE_JXA)}`,
     { timeoutMs: 6000 },
   );
   const parts = res.stdout.trim().split(/\s+/).map(Number);
