@@ -1,3 +1,4 @@
+import type { TargetConfig } from "../config/schema.js";
 import { runAsAdmin } from "./admin.js";
 import { shellQuote, withDeadline, type TargetExecutor } from "../transport/target.js";
 
@@ -16,6 +17,18 @@ export interface MacHealthReport {
   consoleUser: string;
   screenLocked: boolean | null;
   issues: string[];
+}
+
+function sshFailureAdvice(target: TargetConfig, stderr: string): string {
+  const port = target.sshPort === 22 ? "" : `-p ${target.sshPort} `;
+  const login = `${port}${target.sshUser ? `${target.sshUser}@` : ""}${target.host}`;
+  if (/Host key verification failed/i.test(stderr)) {
+    return `Run \`ssh ${login}\` once to check and save the Mac's host key.`;
+  }
+  if (/Permission denied/i.test(stderr)) {
+    return `t3nokvm signs in with an SSH key. Add yours to the Mac with \`ssh-copy-id ${login}\`.`;
+  }
+  return "Check that the Mac is awake and Remote Login is enabled on it.";
 }
 
 export async function inspectMacHealth(exec: TargetExecutor): Promise<MacHealthReport> {
@@ -50,7 +63,7 @@ export async function inspectMacHealth(exec: TargetExecutor): Promise<MacHealthR
   }
   if (res.exitCode !== 0 && !kv.has("HOST")) {
     throw new Error(
-      `Could not reach ${exec.target.host} over SSH (exit ${res.exitCode}): ${res.stderr.trim() || "no stderr"}. Check that Remote Login is enabled on the Mac and its host key is in known_hosts.`,
+      `Could not reach ${exec.target.host} over SSH (exit ${res.exitCode}): ${res.stderr.trim() || "no stderr"}. ${sshFailureAdvice(exec.target, res.stderr)}`,
     );
   }
 

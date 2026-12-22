@@ -29,6 +29,13 @@ describe("inspectMacHealth", () => {
     );
   });
 
+  it("says how to fix SSH sign-in problems", async () => {
+    const failure = (stderr: string) =>
+      inspectMacHealth(fakeExec({ stdout: "", stderr, exitCode: 255 }).exec).catch((e: Error) => e.message);
+    expect(await failure("omar@10.0.0.7: Permission denied (publickey).")).toContain("`ssh-copy-id ");
+    expect(await failure("Host key verification failed.")).toMatch(/Run `ssh .*10\.0\.0\.7` once/);
+  });
+
   it("probes the configured RFB port", async () => {
     const { exec, scripts } = fakeExec(
       { stdout: "HOST=mac\nRFB_LISTEN=false\nPBOARD_OK=true\n", stderr: "", exitCode: 0 },

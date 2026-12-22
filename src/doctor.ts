@@ -6,6 +6,9 @@ import type { LeasesIntegrityStatus } from "./security/policy.js";
 export interface DoctorInput {
   target: string;
   health: MacHealthReport;
+  /** Why signing in to Screen Sharing failed, null when it worked, undefined when not tried. */
+  screenSharingError?: string | null;
+  overSsh: boolean;
   keychain: KeychainStatus | { error: string };
   filevault: FileVaultStatus | { error: string };
   leasesIntegrity: LeasesIntegrityStatus;
@@ -25,6 +28,13 @@ export function formatDoctorChecklist(input: DoctorInput): { lines: string[]; fa
       ? ["OK", "Screen Sharing (RFB) is listening"]
       : ["FAIL", "Screen Sharing (RFB) is not listening. Enable System Settings > General > Sharing > Screen Sharing."],
   );
+  if (input.screenSharingError !== undefined) {
+    checks.push(
+      input.screenSharingError === null
+        ? ["OK", "Screen Sharing accepts the saved Mac password"]
+        : ["FAIL", `Could not sign in to Screen Sharing: ${input.screenSharingError}`],
+    );
+  }
   checks.push(
     health.pboardHealthy
       ? ["OK", "Clipboard daemon (pboard) responds"]
@@ -47,7 +57,9 @@ export function formatDoctorChecklist(input: DoctorInput): { lines: string[]; fa
     checks.push(
       input.keychain.unlocked
         ? ["OK", "Login keychain is unlocked"]
-        : ["WARN", "Login keychain is locked. Run `t3nokvm keychain`."],
+        : input.overSsh
+          ? ["OK", "Login keychain is locked for this SSH login, as macOS does for every new one. This says nothing about apps on the Mac's desktop."]
+          : ["WARN", "Login keychain is locked. Run `t3nokvm keychain`."],
     );
   }
 

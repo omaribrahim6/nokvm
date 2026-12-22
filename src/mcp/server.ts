@@ -623,7 +623,7 @@ export function createNoKvmMcpServer(options: CreateServerOptions = {}): McpServ
   // 11. mac_keychain_unlock
   server.tool(
     "mac_keychain_unlock",
-    "Unlock macOS login.keychain-db using the owner-brokered password without exposing it to the agent, and optionally harden settings to stop disconnects and sleep from locking the keychain.",
+    "Unlock macOS login.keychain-db using the owner-brokered password without exposing it to the agent, and optionally harden settings to stop disconnects and sleep from locking the keychain. Over SSH, macOS applies the unlock only to that one login; for a Keychain prompt on the screen use mac_unlock_session.",
     {
       target: z.string().optional(),
       harden: z
