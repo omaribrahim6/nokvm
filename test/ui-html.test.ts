@@ -66,69 +66,150 @@ function extractFunction(source: string, header: string): string {
   throw new Error(`Unbalanced braces after ${header}`);
 }
 
-type Handler =(ev: Record<string, unknown>) => void;
+type Handler = (ev: Record<string, unknown>) => void;
+type SentEvent = { type: string; mask?: number; key?: string; down?: boolean; deltaY?: number };
 
-function pointerHarness() {
+/** Runs the console's real input code against stub elements, with fetch responses released by hand. */
+function inputHarness() {
   const script = inlineScript(renderHtml("mac"));
-  const segment = between(script, "function maskFromButtons", "canvas.addEventListener('wheel'");
-  const handlers: Record<string, Handler> = {};
-  const sent: number[] = [];
-  let releases = 0;
-  const canvas = {
-    addEventListener: (type: string, fn: Handler) => (handlers[type] = fn),
-    setPointerCapture: () => {},
+  const segment = between(script, "function maskFromButtons", "function releaseInputsKeepalive");
+  const element = () => {
+    const handlers: Record<string, Handler> = {};
+    return {
+      handlers,
+      addEventListener: (type: string, fn: Handler) => (handlers[type] = fn),
+      setPointerCapture: () => {},
+      focus: () => {},
+    };
   };
-  const fetchStub = (_url: string, init: { body: string }) => {
-    sent.push((JSON.parse(init.body) as { mask: number }).mask);
-    return Promise.resolve();
+  const canvas = element();
+  const wrap = element();
+  const batches: SentEvent[][] = [];
+  const pending: Array<(res: { ok: boolean; status: number }) => void> = [];
+  const fetchStub = (url: string, init: { body: string }) => {
+    expect(url).toBe("/api/input");
+    batches.push((JSON.parse(init.body) as { events: SentEvent[] }).events);
+    return new Promise((resolve) => pending.push(resolve));
   };
   const make = new Function(
     "canvas",
     "wrap",
     "fetch",
-    "onRelease",
-    `let frameWidth = 100, frameHeight = 100, live = true, pointerMask = 0, lastMoveSent = 0;
+    `let frameWidth = 100, frameHeight = 100, live = true, killed = false, pointerMask = 0, lastMoveSent = 0;
+     let inputQueue = [], inputInFlight = false;
+     const heldKeys = new Map();
      function toCoords() { return { x: 1, y: 1 }; }
-     function releaseInputs() { pointerMask = 0; onRelease(); }
+     function setToast() {}
      ${segment}
      return { mask: () => pointerMask };`,
   );
-  const state = make(canvas, { focus: () => {} }, fetchStub, () => releases++) as { mask: () => number };
-  const fire = (type: string, buttons: number) =>
-    handlers[type]!({ buttons, pointerId: 1, preventDefault: () => {} });
-  return { fire, sent, state, releases: () => releases };
+  const state = make(canvas, wrap, fetchStub) as { mask: () => number };
+  const respond = async (ok = true) => {
+    pending.shift()!({ ok, status: ok ? 200 : 500 });
+    await new Promise((r) => setImmediate(r));
+  };
+  return {
+    batches,
+    state,
+    inFlight: () => pending.length,
+    respond,
+    pointer: (type: string, buttons: number) =>
+      canvas.handlers[type]!({ buttons, pointerId: 1, preventDefault: () => {} }),
+    wheel: (deltaY: number) => canvas.handlers["wheel"]!({ deltaY, preventDefault: () => {} }),
+    key: (type: "keydown" | "keyup", code: string, key: string) =>
+      wrap.handlers[type]!({ code, key, preventDefault: () => {} }),
+    /** Every event delivered so far, after letting all requests succeed. */
+    delivered: async () => {
+      while (pending.length) await respond();
+      return batches.flat();
+    },
+  };
 }
 
 describe("Web KVM console pointer buttons", () => {
-  it("maps ev.buttons to the VNC mask (left 1, middle 2, right 4)", () => {
-    const h = pointerHarness();
-    h.fire("pointerdown", 4);
-    expect(h.sent).toEqual([2]);
-    h.fire("pointerup", 0);
-    h.fire("pointerdown", 2);
-    expect(h.sent).toEqual([2, 0, 4]);
+  const masks = (events: SentEvent[]) => events.map((e) => e.mask);
+
+  it("maps ev.buttons to the VNC mask (left 1, middle 2, right 4)", async () => {
+    const h = inputHarness();
+    h.pointer("pointerdown", 4);
+    h.pointer("pointerup", 0);
+    h.pointer("pointerdown", 2);
+    expect(masks(await h.delivered())).toEqual([2, 0, 4]);
   });
 
-  it("tracks chorded buttons pressed and released during a move so none stick", () => {
-    const h = pointerHarness();
-    h.fire("pointerdown", 1);
-    h.fire("pointermove", 3);
-    h.fire("pointermove", 1);
-    h.fire("pointerup", 0);
-    expect(h.sent).toEqual([1, 5, 1, 0]);
+  it("tracks chorded buttons pressed and released during a move so none stick", async () => {
+    const h = inputHarness();
+    h.pointer("pointerdown", 1);
+    h.pointer("pointermove", 3);
+    h.pointer("pointermove", 1);
+    h.pointer("pointerup", 0);
+    expect(masks(await h.delivered())).toEqual([1, 5, 1, 0]);
     expect(h.state.mask()).toBe(0);
   });
 
-  it("releases held inputs when pointer capture is lost mid-press, and not after a normal click", () => {
-    const h = pointerHarness();
-    h.fire("pointerdown", 1);
-    h.fire("pointerup", 0);
-    h.fire("lostpointercapture", 0);
-    expect(h.releases()).toBe(0);
-    h.fire("pointerdown", 1);
-    h.fire("lostpointercapture", 1);
-    expect(h.releases()).toBe(1);
+  it("releases held inputs when pointer capture is lost mid-press, and not after a normal click", async () => {
+    const h = inputHarness();
+    h.pointer("pointerdown", 1);
+    h.pointer("pointerup", 0);
+    h.pointer("lostpointercapture", 0);
+    expect((await h.delivered()).some((e) => e.type === "release")).toBe(false);
+    h.pointer("pointerdown", 1);
+    h.pointer("lostpointercapture", 1);
+    expect((await h.delivered()).at(-1)).toEqual({ type: "release" });
     expect(h.state.mask()).toBe(0);
+  });
+});
+
+describe("Web KVM console input ordering", () => {
+  const keys = (events: SentEvent[]) => events.map((e) => `${e.key}${e.down ? "+" : "-"}`);
+
+  it("keeps one request in flight and delivers events typed meanwhile in order", async () => {
+    const h = inputHarness();
+    h.key("keydown", "KeyA", "a");
+    h.key("keyup", "KeyA", "a");
+    h.key("keydown", "KeyB", "b");
+    h.key("keyup", "KeyB", "b");
+    expect(h.inFlight()).toBe(1);
+    expect(keys(h.batches.flat())).toEqual(["a+"]);
+    await h.respond();
+    expect(h.inFlight()).toBe(1);
+    expect(keys(await h.delivered())).toEqual(["a+", "a-", "b+", "b-"]);
+    expect(h.batches).toHaveLength(2);
+  });
+
+  it("merges wheel events that pile up behind a slow request", async () => {
+    const h = inputHarness();
+    h.wheel(100);
+    for (let i = 0; i < 30; i++) h.wheel(100);
+    const events = await h.delivered();
+    expect(events.map((e) => e.deltaY)).toEqual([3, 20]);
+  });
+
+  it("releases the key that went down when Shift is let go first", async () => {
+    const h = inputHarness();
+    h.key("keydown", "ShiftLeft", "Shift");
+    h.key("keydown", "KeyA", "A");
+    h.key("keyup", "ShiftLeft", "Shift");
+    h.key("keyup", "KeyA", "a");
+    expect(keys(await h.delivered())).toEqual(["Shift+", "A+", "Shift-", "A-"]);
+  });
+
+  it("releases shortcut keys on Command keyup, since macOS browsers never report their keyup", async () => {
+    const h = inputHarness();
+    h.key("keydown", "MetaLeft", "Meta");
+    h.key("keydown", "KeyC", "c");
+    h.key("keyup", "MetaLeft", "Meta");
+    expect(keys(await h.delivered())).toEqual(["Meta+", "c+", "c-", "Meta-"]);
+  });
+
+  it("drops the backlog after a failed request and accepts new input", async () => {
+    const h = inputHarness();
+    h.key("keydown", "KeyA", "a");
+    h.key("keyup", "KeyA", "a");
+    await h.respond(false);
+    expect(h.inFlight()).toBe(0);
+    h.key("keydown", "KeyB", "b");
+    expect(h.inFlight()).toBe(1);
   });
 });
 

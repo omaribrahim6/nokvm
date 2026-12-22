@@ -126,10 +126,10 @@ describe("t3nokvm Web KVM & Owner Approval Console", () => {
       const killRes = await fetch(ui.url + "/api/kill", { method: "POST", headers: authHeaders });
       expect(killRes.status).toBe(200);
 
-      const blockedClick = await fetch(ui.url + "/api/pointer", {
+      const blockedClick = await fetch(ui.url + "/api/input", {
         method: "POST",
         headers: authHeaders,
-        body: JSON.stringify({ x: 10, y: 10, mask: 1 }),
+        body: JSON.stringify({ events: [{ type: "pointer", x: 10, y: 10, mask: 1 }] }),
       });
       expect(blockedClick.status).toBe(423);
 

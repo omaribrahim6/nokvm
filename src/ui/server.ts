@@ -1,5 +1,6 @@
-import { existsSync, readFileSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { z } from "zod";
 import {
   getAuditLogPath,
   getKillSwitchPath,
@@ -19,6 +20,7 @@ import { inspectMacHealth, recoverMacServices } from "../macos/health.js";
 import { unlockKeychain } from "../macos/keychain.js";
 import { inspectActivePrompts } from "../macos/prompts.js";
 import { sendWakeOnLan } from "../power/wol.js";
+import { MAX_SCROLL_DELTA } from "../rfb/client.js";
 import { keyNameToKeysym } from "../rfb/keysyms.js";
 import {
   TargetSessionManager,
@@ -41,6 +43,12 @@ import { renderHtml } from "./html.js";
 const MAX_JSON_BODY_BYTES = 128 * 1024;
 const MAX_SSE_CLIENTS = 8;
 const MAX_SSE_BACKLOG_BYTES = 4 * 1024 * 1024;
+const MAX_QUEUED_PATCHES = 32;
+const SSE_PING_INTERVAL_MS = 15_000;
+/** A viewer whose socket makes no write progress for this long is disconnected. */
+const SSE_STALL_TIMEOUT_MS = 45_000;
+const MAX_INPUT_EVENTS = 256;
+const AUDIT_TAIL_BYTES = 64 * 1024;
 const KILL_MONITOR_INTERVAL_MS = 500;
 
 const SECURITY_HEADERS: Record<string, string> = {
@@ -180,20 +188,27 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.end(body);
 }
 
+/**
+ * - `stale`: the viewer's canvas is out of date; patches are useless until it gets a full frame.
+ * - `syncing`: a full frame is being encoded for this viewer; newer patches are queued behind it.
+ * - `live`: the canvas is current and patches can be written directly.
+ */
 interface SseClient {
   res: ServerResponse;
   cleanup: () => void;
-  hasInitialFrame: boolean;
-  pendingPatches: Array<{ seq: number; wire: string }>;
-  pendingPatchBytes: number;
+  state: "stale" | "syncing" | "live";
+  syncId: number;
+  queuedPatches: Array<{ seq: number; wire: string }>;
+  queuedPatchBytes: number;
 }
 
 function formatSseEvent(event: string, data: string): string {
   return `event: ${event}\ndata: ${data}\n\n`;
 }
 
-function isSseBackpressured(res: ServerResponse): boolean {
-  return res.writableNeedDrain || res.writableLength > MAX_SSE_BACKLOG_BYTES;
+/** True when a slow viewer already has so much unsent data that adding `bytes` would exceed the backlog cap. */
+function isSseBacklogged(res: ServerResponse, bytes: number): boolean {
+  return res.writableNeedDrain && res.writableLength + bytes > MAX_SSE_BACKLOG_BYTES;
 }
 
 function writeRawSse(client: SseClient, wire: string): void {
@@ -202,13 +217,64 @@ function writeRawSse(client: SseClient, wire: string): void {
     client.cleanup();
     return;
   }
-  if (isSseBackpressured(res)) {
-    evictSseClient(client);
+  res.write(wire);
+}
+
+function setSseState(client: SseClient, state: SseClient["state"]): void {
+  client.state = state;
+  client.queuedPatches = [];
+  client.queuedPatchBytes = 0;
+}
+
+/** Writes a full frame, or marks the viewer stale so it resyncs once its socket drains. */
+function writeFrameSse(client: SseClient, wire: string): void {
+  if (isSseBacklogged(client.res, wire.length)) {
+    setSseState(client, "stale");
     return;
   }
-  res.write(wire);
-  if (isSseBackpressured(res)) {
-    evictSseClient(client);
+  setSseState(client, "live");
+  writeRawSse(client, wire);
+}
+
+function writePatchSse(client: SseClient, patch: { seq: number; wire: string }): void {
+  if (client.state === "stale") return;
+  if (client.state === "syncing") {
+    if (
+      client.queuedPatches.length >= MAX_QUEUED_PATCHES ||
+      client.queuedPatchBytes + patch.wire.length > MAX_SSE_BACKLOG_BYTES
+    ) {
+      setSseState(client, "stale");
+      return;
+    }
+    client.queuedPatches.push(patch);
+    client.queuedPatchBytes += patch.wire.length;
+    return;
+  }
+  if (isSseBacklogged(client.res, patch.wire.length)) {
+    setSseState(client, "stale");
+    return;
+  }
+  writeRawSse(client, patch.wire);
+}
+
+/** Sends the current framebuffer to one viewer, then any patches captured while it was encoding. */
+async function syncSseClient(session: TargetSession, client: SseClient): Promise<void> {
+  const syncId = ++client.syncId;
+  setSseState(client, "syncing");
+  const full = await session.getOrEncodeLastFrameAsync();
+  if (client.syncId !== syncId || client.res.destroyed || client.res.writableEnded) return;
+  if (client.state === "live") return;
+  const queued = client.queuedPatches;
+  const overflowed = client.state === "stale";
+  writeFrameSse(client, formatSseEvent("frame", JSON.stringify(full)));
+  if (overflowed) {
+    // Patches were lost during the encode, so this frame is already outdated. A pending drain resyncs.
+    setSseState(client, "stale");
+    if (!client.res.writableNeedDrain) await syncSseClient(session, client);
+    return;
+  }
+  for (const patch of queued) {
+    if (patch.seq > full.seq) writePatchSse(client, patch);
   }
 }
 
@@ -233,13 +299,29 @@ function evictSseClient(client: SseClient): void {
   }
 }
 
+/** Reads only the end of the append-only audit log, so polling cost does not grow with its size. */
 function readRecentAudit(filePath: string, limit = 30): unknown[] {
-  if (!existsSync(filePath)) return [];
-  const lines = readFileSync(filePath, "utf8")
+  let fd: number;
+  try {
+    fd = openSync(filePath, "r");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw err;
+  }
+  let text: string;
+  try {
+    const { size } = fstatSync(fd);
+    const start = Math.max(0, size - AUDIT_TAIL_BYTES);
+    const buf = Buffer.alloc(size - start);
+    const bytesRead = readSync(fd, buf, 0, buf.length, start);
+    text = buf.toString("utf8", 0, bytesRead);
+  } finally {
+    closeSync(fd);
+  }
+  return text
     .split(/\r?\n/)
     .filter(Boolean)
-    .slice(-limit);
-  return lines
+    .slice(-limit)
     .map((l) => {
       try {
         return JSON.parse(l) as unknown;
@@ -280,6 +362,44 @@ function browserKeyToKeysym(key: string): number | null {
     return null;
   }
   return null;
+}
+
+const InputEventsSchema = z
+  .array(
+    z.discriminatedUnion("type", [
+      z.object({
+        type: z.literal("pointer"),
+        x: z.number(),
+        y: z.number(),
+        mask: z.number().int().min(0).max(255),
+      }),
+      z.object({
+        type: z.literal("scroll"),
+        x: z.number(),
+        y: z.number(),
+        deltaY: z.number().min(-MAX_SCROLL_DELTA).max(MAX_SCROLL_DELTA),
+      }),
+      z.object({ type: z.literal("key"), key: z.string(), down: z.boolean() }),
+      z.object({ type: z.literal("release") }),
+    ]),
+  )
+  .max(MAX_INPUT_EVENTS);
+
+type InputEvent = z.infer<typeof InputEventsSchema>[number];
+
+async function applyInputEvent(session: TargetSession, event: InputEvent): Promise<void> {
+  switch (event.type) {
+    case "pointer":
+      return session.pointer(event.x, event.y, event.mask);
+    case "scroll":
+      return session.scroll(event.x, event.y, event.deltaY);
+    case "key": {
+      const keysym = browserKeyToKeysym(event.key);
+      return keysym === null ? undefined : session.keyEvent(keysym, event.down);
+    }
+    case "release":
+      return session.releaseAllInputs();
+  }
 }
 
 export interface StartUiOptions {
@@ -373,10 +493,7 @@ export async function startWebUiServer(options: StartUiOptions = {}): Promise<{
         }
         const wire = formatSseEvent("frame", JSON.stringify(frame));
         for (const c of [...clients]) {
-          c.hasInitialFrame = true;
-          c.pendingPatches.length = 0;
-          c.pendingPatchBytes = 0;
-          writeRawSse(c, wire);
+          writeFrameSse(c, wire);
         }
       };
       const onPatch = (patch: StreamPatchPayload): void => {
@@ -385,20 +502,8 @@ export async function startWebUiServer(options: StartUiOptions = {}): Promise<{
           return;
         }
         const wire = formatSseEvent("patch", JSON.stringify(patch));
-        const wireBytes = Buffer.byteLength(wire, "utf8");
         for (const c of [...clients]) {
-          if (c.hasInitialFrame) {
-            writeRawSse(c, wire);
-          } else if (
-            c.pendingPatches.length < 32 &&
-            c.pendingPatchBytes + wireBytes <= MAX_SSE_BACKLOG_BYTES
-          ) {
-            c.pendingPatches.push({ seq: patch.seq, wire });
-            c.pendingPatchBytes += wireBytes;
-          } else {
-            // Byte/count backlog exceeded while awaiting initial frame: evict slow client.
-            c.cleanup();
-          }
+          writePatchSse(c, { seq: patch.seq, wire });
         }
       };
       const onDisconnected = (msg: string): void => {
@@ -583,61 +688,43 @@ export async function startWebUiServer(options: StartUiOptions = {}): Promise<{
           unsubscribeSessionClient(session, client);
           sseClients.delete(client);
         };
-        client = { res, cleanup, hasInitialFrame: false, pendingPatches: [], pendingPatchBytes: 0 };
+        client = {
+          res,
+          cleanup,
+          state: "stale",
+          syncId: 0,
+          queuedPatches: [],
+          queuedPatchBytes: 0,
+        };
+
+        const sync = (): void => {
+          syncSseClient(session, client).catch((err) => {
+            if (cleaned) return;
+            setSseState(client, "stale");
+            if (policy.isKilled()) {
+              closeSseForKill(client);
+              return;
+            }
+            writeRawSse(
+              client,
+              formatSseEvent(
+                "status",
+                `disconnected (${err instanceof Error ? err.message : String(err)})`,
+              ),
+            );
+          });
+        };
 
         sseClients.add(client);
         res.on("close", cleanup);
         res.on("error", cleanup);
         req.on("close", cleanup);
+        res.on("drain", () => {
+          if (!cleaned && client.state === "stale") sync();
+        });
+        res.setTimeout(SSE_STALL_TIMEOUT_MS, () => evictSseClient(client));
         subscribeSessionClient(session, client);
-
-        const cached = session.getLastFrame();
-        if (cached) {
-          if (policy.isKilled()) {
-            closeSseForKill(client);
-          } else {
-            client.hasInitialFrame = true;
-            writeRawSse(client, formatSseEvent("frame", JSON.stringify(cached)));
-          }
-        }
-        if (!cleaned) {
-          void session
-            .ensureConnected()
-            .then(async () => {
-              if (cleaned || client.hasInitialFrame) return;
-              const full = await session.getOrEncodeLastFrameAsync();
-              if (cleaned || client.hasInitialFrame) return;
-              if (policy.isKilled()) {
-                closeSseForKill(client);
-                return;
-              }
-              client.hasInitialFrame = true;
-              writeRawSse(client, formatSseEvent("frame", JSON.stringify(full)));
-              const queued = client.pendingPatches.splice(0);
-              client.pendingPatchBytes = 0;
-              for (const pending of queued) {
-                if (cleaned) break;
-                if (pending.seq > full.seq) {
-                  writeRawSse(client, pending.wire);
-                }
-              }
-            })
-            .catch((err) => {
-              if (!cleaned) {
-                if (policy.isKilled()) {
-                  closeSseForKill(client);
-                } else {
-                  writeRawSse(
-                    client,
-                    formatSseEvent(
-                      "status",
-                      `disconnected (${err instanceof Error ? err.message : String(err)})`,
-                    ),
-                  );
-                }
-              }
-            });
-        }
+        sync();
         return;
       }
 
@@ -817,31 +904,17 @@ export async function startWebUiServer(options: StartUiOptions = {}): Promise<{
       // Block all mutating/control actions immediately if kill switch is active
       if (rejectIfKilled()) return;
 
-      if (req.method === "POST" && url.pathname === "/api/pointer") {
+      if (req.method === "POST" && url.pathname === "/api/input") {
         const body = await readJsonBody(req);
-        if (rejectIfKilled()) return;
+        const events = InputEventsSchema.safeParse(body["events"]);
+        if (!events.success) {
+          sendJson(res, 400, { error: "events must be a valid list of input events." });
+          return;
+        }
         const session = sessionManager.getOrCreate(target);
-        await session.pointer(Number(body["x"] ?? 0), Number(body["y"] ?? 0), Number(body["mask"] ?? 0));
-        sendJson(res, 200, { ok: true });
-        return;
-      }
-
-      if (req.method === "POST" && url.pathname === "/api/scroll") {
-        const body = await readJsonBody(req);
-        if (rejectIfKilled()) return;
-        const session = sessionManager.getOrCreate(target);
-        await session.scroll(Number(body["x"] ?? 0), Number(body["y"] ?? 0), Number(body["deltaY"] ?? 0));
-        sendJson(res, 200, { ok: true });
-        return;
-      }
-
-      if (req.method === "POST" && url.pathname === "/api/key-raw") {
-        const body = await readJsonBody(req);
-        if (rejectIfKilled()) return;
-        const ks = browserKeyToKeysym(String(body["key"] ?? ""));
-        if (ks !== null) {
-          const session = sessionManager.getOrCreate(target);
-          await session.keyEvent(ks, Boolean(body["down"]));
+        for (const event of events.data) {
+          if (rejectIfKilled()) return;
+          await applyInputEvent(session, event);
         }
         sendJson(res, 200, { ok: true });
         return;
@@ -948,7 +1021,18 @@ export async function startWebUiServer(options: StartUiOptions = {}): Promise<{
     }
   });
 
-  await new Promise<void>((resolve) => server.listen(port, host, resolve));
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", (err: NodeJS.ErrnoException) => {
+      reject(
+        err.code === "EADDRINUSE"
+          ? new Error(
+              `Port ${port} on ${host} is already in use. Stop the other process or pass --port <n>.`,
+            )
+          : err,
+      );
+    });
+    server.listen(port, host, resolve);
+  });
   const addr = server.address();
   boundPort = typeof addr === "object" && addr ? addr.port : port;
   const baseUrl = `http://${formatHostForUrl(host)}:${boundPort}`;
@@ -975,12 +1059,20 @@ export async function startWebUiServer(options: StartUiOptions = {}): Promise<{
   }, KILL_MONITOR_INTERVAL_MS);
   killMonitor.unref?.();
 
+  const ssePing = setInterval(() => {
+    for (const client of [...sseClients]) {
+      if (!client.res.writableNeedDrain) writeRawSse(client, ": ping\n\n");
+    }
+  }, SSE_PING_INTERVAL_MS);
+  ssePing.unref?.();
+
   return {
     url: baseUrl,
     authUrl,
     ownerToken: auth.token,
     close: async () => {
       clearInterval(killMonitor);
+      clearInterval(ssePing);
       for (const client of [...sseClients]) {
         client.cleanup();
         if (!client.res.writableEnded) {
@@ -989,9 +1081,10 @@ export async function startWebUiServer(options: StartUiOptions = {}): Promise<{
       }
       sseClients.clear();
       await sessionManager.killAll();
-      await new Promise<void>((resolve, reject) =>
-        server.close((e) => (e ? reject(e) : resolve())),
-      );
+      await new Promise<void>((resolve, reject) => {
+        server.close((e) => (e ? reject(e) : resolve()));
+        server.closeAllConnections();
+      });
     },
   };
 }
