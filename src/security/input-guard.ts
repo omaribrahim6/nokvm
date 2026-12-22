@@ -46,18 +46,16 @@ export async function enforceInputGuard(
     throw new Error(`Policy denied "${action}": ${early.reason}`);
   }
 
-  const promptCheck = await detectProtectedPrompts(exec, ctx.inspectPrompts);
-  let focus: FocusInspectionResult | null = null;
-  let focusError: string | undefined;
-  let focusProtected = false;
-  if (!promptCheck.protectedActive) {
-    try {
-      focus = await (ctx.inspectFocus ?? defaultInspectFocus)(exec);
-      focusProtected = focus.available && (focus.isSecureTextField || focus.ownedByProtectedAuth);
-    } catch (err) {
-      focusError = err instanceof Error ? err.message : String(err);
-    }
-  }
+  const [promptCheck, focusCheck] = await Promise.all([
+    detectProtectedPrompts(exec, ctx.inspectPrompts),
+    (ctx.inspectFocus ?? defaultInspectFocus)(exec).then(
+      (result) => ({ result, error: undefined }),
+      (err: unknown) => ({ result: null, error: err instanceof Error ? err.message : String(err) }),
+    ),
+  ]);
+  const focus = promptCheck.protectedActive ? null : focusCheck.result;
+  const focusProtected =
+    focus !== null && focus.available && (focus.isSecureTextField || focus.ownedByProtectedAuth);
 
   const protectedActive = promptCheck.protectedActive || focusProtected;
   const capability: Capability = protectedActive ? "protected-prompt" : "input";
@@ -67,7 +65,7 @@ export async function enforceInputGuard(
       ? `Focus inspection did not require protected context (available=${focus.available}).`
       : promptCheck.protectedActive
         ? "Focus inspection skipped because a protected prompt is already active."
-        : `Focus inspection failed (${focusError ?? "unavailable"}).`;
+        : `Focus inspection failed (${focusCheck.error ?? "unavailable"}).`;
   const context = `${promptCheck.reason} ${focusReason}`;
   const fullMetadata = {
     ...metadata,

@@ -53,7 +53,8 @@ import { AuditLogger } from "../security/audit.js";
 import { enforceInputGuard } from "../security/input-guard.js";
 import { PolicyEngine, type Capability } from "../security/policy.js";
 import { inspectTargetSecretWarnings } from "../security/secrets.js";
-import { TargetExecutor } from "../transport/target.js";
+import { RfbPool } from "../transport/rfb-pool.js";
+import { TargetExecutor, type RfbConnections } from "../transport/target.js";
 import { runMacVerificationSuite } from "../verify/runner.js";
 import {
   requiredVerifyCapabilities,
@@ -65,6 +66,8 @@ export interface CreateServerOptions {
   actor?: string;
   inspectPrompts?: (exec: TargetExecutor) => Promise<PromptInspectionResult>;
   inspectFocus?: (exec: TargetExecutor) => Promise<FocusInspectionResult>;
+  /** Keeps Screen Sharing connections open between tool calls. Without it every call reconnects. */
+  rfbConnections?: RfbConnections;
 }
 
 const CoordinateSpaceArg = z
@@ -198,6 +201,19 @@ function sanitizeSecurityWarnings(warnings: string[]): string[] {
   return safe;
 }
 
+function createPolicy(config: T3NoKVMConfig): PolicyEngine {
+  return new PolicyEngine(
+    config.policyMode,
+    getKillSwitchPath(config),
+    getLeasesPath(config),
+    {
+      systemKillSwitchFile: getSystemKillSwitchPath(config),
+      ownerKeyFile: getOwnerKeyPath(config),
+      ownerPublicKeyFile: getOwnerPublicKeyPath(config),
+    },
+  );
+}
+
 export function createNoKvmMcpServer(options: CreateServerOptions = {}): McpServer {
   const getConfig = () => options.config ?? loadConfig();
   const actor = options.actor ?? "t3-code-agent";
@@ -206,19 +222,6 @@ export function createNoKvmMcpServer(options: CreateServerOptions = {}): McpServ
     name: "t3nokvm",
     version: "0.3.0",
   });
-
-  function createPolicy(config: T3NoKVMConfig): PolicyEngine {
-    return new PolicyEngine(
-      config.policyMode,
-      getKillSwitchPath(config),
-      getLeasesPath(config),
-      {
-        systemKillSwitchFile: getSystemKillSwitchPath(config),
-        ownerKeyFile: getOwnerKeyPath(config),
-        ownerPublicKeyFile: getOwnerPublicKeyPath(config),
-      },
-    );
-  }
 
   function guard(
     capability: Capability,
@@ -260,7 +263,7 @@ export function createNoKvmMcpServer(options: CreateServerOptions = {}): McpServ
       metadata,
     });
 
-    return { config, exec: new TargetExecutor(target), audit, policy };
+    return { config, exec: new TargetExecutor(target, options.rfbConnections), audit, policy };
   }
 
   /** Server-side fail-closed guard for ALL input tools (shared with the CLI). */
@@ -270,7 +273,7 @@ export function createNoKvmMcpServer(options: CreateServerOptions = {}): McpServ
     metadata?: Record<string, unknown>,
   ): Promise<{ exec: TargetExecutor; protectedActive: boolean }> {
     const config = getConfig();
-    const exec = new TargetExecutor(resolveTarget(config, targetId));
+    const exec = new TargetExecutor(resolveTarget(config, targetId), options.rfbConnections);
     const { protectedActive } = await enforceInputGuard(
       {
         actor,
@@ -746,7 +749,9 @@ export function createNoKvmMcpServer(options: CreateServerOptions = {}): McpServ
       }
       const outDir =
         requestedOutDir ?? resolveSafeVerificationOutputDir(undefined, exec.target.id);
-      const { report, jsonPath, markdownPath } = await runMacVerificationSuite(exec, {
+      // The disconnect scenario needs every connection to really close.
+      const oneShotExec = new TargetExecutor(exec.target);
+      const { report, jsonPath, markdownPath } = await runMacVerificationSuite(oneShotExec, {
         outputDir: outDir,
         includeDestructive,
         scenarioIds: selectedScenarioIds,
@@ -869,8 +874,20 @@ export function createNoKvmMcpServer(options: CreateServerOptions = {}): McpServ
   return server;
 }
 
+/** Unreadable configuration counts as killed. */
+function isKilledNow(): boolean {
+  try {
+    return createPolicy(loadConfig()).isKilled();
+  } catch {
+    return true;
+  }
+}
+
 export async function startStdioMcpServer(): Promise<void> {
-  const server = createNoKvmMcpServer();
-  const transport = new StdioServerTransport();
-  await server.connect(transport);
+  const rfbConnections = new RfbPool({ isKilled: isKilledNow });
+  const server = createNoKvmMcpServer({ rfbConnections });
+  process.stdin.once("end", () => rfbConnections.drain());
+  process.once("SIGINT", () => process.exit(130));
+  process.once("SIGTERM", () => process.exit(143));
+  await server.connect(new StdioServerTransport());
 }

@@ -57,8 +57,61 @@ export function assertRfbTransportAllowed(target: TargetConfig): void {
   }
 }
 
+export interface RfbConnection {
+  client: RfbClient;
+  close: () => void;
+}
+
+/** Runs actions on connections that outlive a single action. */
+export interface RfbConnections {
+  use<T>(target: TargetConfig, fn: (client: RfbClient) => Promise<T>): Promise<T>;
+}
+
+/** Opens an authenticated Screen Sharing connection, through an SSH tunnel when configured. */
+export async function openRfbConnection(target: TargetConfig): Promise<RfbConnection> {
+  assertRfbTransportAllowed(target);
+  let tunnel: ManagedSshTunnel | null = null;
+  const client = new RfbClient();
+  const close = (): void => {
+    client.close();
+    tunnel?.close();
+  };
+
+  try {
+    let host = target.rfbHost;
+    let port = target.rfbPort;
+
+    if (target.mode === "ssh" && target.rfbTunnelOverSsh) {
+      tunnel = await openSshTunnel(target, target.rfbHost, target.rfbPort);
+      host = tunnel.localHost;
+      port = tunnel.localPort;
+    }
+
+    const passwordRef = target.rfbPasswordRef ?? target.loginPasswordRef;
+    const password = passwordRef
+      ? resolveSecret(passwordRef, `RFB/Screen Sharing password for ${target.id}`)
+      : undefined;
+
+    await client.connect({
+      host,
+      port,
+      username: target.rfbUsername ?? target.sshUser ?? defaultLocalUsername(),
+      password,
+      ignoreClipboard: true,
+      allowInsecureAuth: target.rfbAllowInsecureAuth ?? false,
+    });
+    return { client, close };
+  } catch (err) {
+    close();
+    throw err;
+  }
+}
+
 export class TargetExecutor {
-  constructor(public readonly target: TargetConfig) {}
+  constructor(
+    public readonly target: TargetConfig,
+    private readonly rfbConnections?: RfbConnections,
+  ) {}
 
   async execShell(
     script: string,
@@ -82,44 +135,14 @@ export class TargetExecutor {
   }
 
   async withRfb<T>(fn: (client: RfbClient) => Promise<T>): Promise<T> {
-    let tunnel: ManagedSshTunnel | null = null;
-    const client = new RfbClient();
-
+    if (this.rfbConnections) return this.rfbConnections.use(this.target, fn);
+    const { client, close } = await openRfbConnection(this.target);
     try {
-      assertRfbTransportAllowed(this.target);
-      const usesTunnel = this.target.mode === "ssh" && Boolean(this.target.rfbTunnelOverSsh);
-
-      let host = this.target.rfbHost;
-      let port = this.target.rfbPort;
-
-      if (usesTunnel) {
-        tunnel = await openSshTunnel(this.target, this.target.rfbHost, this.target.rfbPort);
-        host = tunnel.localHost;
-        port = tunnel.localPort;
-      }
-
-      const passwordRef = this.target.rfbPasswordRef ?? this.target.loginPasswordRef;
-      const password = passwordRef
-        ? resolveSecret(passwordRef, `RFB/Screen Sharing password for ${this.target.id}`)
-        : undefined;
-
-      const username = this.target.rfbUsername ?? this.target.sshUser ?? defaultLocalUsername();
-
-      await client.connect({
-        host,
-        port,
-        username,
-        password,
-        ignoreClipboard: true,
-        allowInsecureAuth: this.target.rfbAllowInsecureAuth ?? false,
-      });
-
       const result = await fn(client);
       await client.confirmInput();
       return result;
     } finally {
-      client.close();
-      tunnel?.close();
+      close();
     }
   }
 }

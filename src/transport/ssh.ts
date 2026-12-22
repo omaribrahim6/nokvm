@@ -192,6 +192,12 @@ export async function openSshTunnel(
     env: buildSanitizedChildEnv(),
   });
 
+  const killWithProcess = (): void => {
+    child.kill();
+  };
+  process.once("exit", killWithProcess);
+  child.once("close", () => process.off("exit", killWithProcess));
+
   let rejectSpawnError: ((err: Error) => void) | null = null;
   const spawnError = new Promise<never>((_, reject) => {
     rejectSpawnError = reject;
