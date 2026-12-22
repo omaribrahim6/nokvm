@@ -4,6 +4,10 @@ All notable changes to `t3nokvm` will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+- **MCP actions reuse one connection**: `t3nokvm mcp` keeps a Screen Sharing connection open per target instead of a new SSH tunnel and login for every call. On a test Mac, moves and scrolls went from about 1.85s to 0.37s and repeat screenshots from about 1.7s to 0.49s. The connection closes after 2 idle minutes, when the kill switch engages, when the target's configuration changes, or when the MCP client disconnects.
+- Prompt and focus inspection run in parallel before each input action.
+
 ### Fixed
 - **Web KVM stream dropped on real screens**: a viewer was disconnected as soon as one frame exceeded Node's socket buffer, so any normal-size desktop never streamed. Slow viewers now skip outdated frames and resync with the newest one; only a viewer that stops reading is disconnected.
 - **Large Zlib rectangles**: the size limit follows the rectangle's dimensions instead of a flat 1 MiB, so detailed full-screen updates no longer kill the connection.

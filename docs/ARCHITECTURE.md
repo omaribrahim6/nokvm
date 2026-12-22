@@ -33,7 +33,8 @@ T3 Code Agent (MCP stdio)      Browser / T3 Preview Panel / Phone
 
 ### Why Persistent Incremental RFB Matters
 - Each one-shot RFB handshake + full-frame PNG encode over LAN takes ~2-3 seconds.
-- `TargetSession` (`src/runtime/target-session.ts`) keeps ONE SSH tunnel and ONE RFB connection open, requests incremental `FramebufferUpdate` rects, and pushes frames over SSE to the authenticated Web KVM console. There is no zero-idle-traffic guarantee: an idle desktop can hit the RFB read timeout, which currently tears down and reconnects (triggering a fresh full frame).
+- `TargetSession` (`src/runtime/target-session.ts`) keeps ONE SSH tunnel and ONE RFB connection open, requests incremental `FramebufferUpdate` rects, and pushes frames over SSE to the authenticated Web KVM console. After 60s without an update it asks for one pixel and reconnects only if the Mac does not answer.
+- `RfbPool` (`src/transport/rfb-pool.ts`) does the same for `t3nokvm mcp`: one connection per target, actions one at a time, a one-pixel round trip before each reuse and after each action's input. It closes after 2 idle minutes, within 500ms of the kill switch, on a configuration change, and when the MCP client disconnects. CLI commands and `mac_verify_prompts` still use one-shot connections.
 - Input latency is realistic HTTP + RFB timing: the Web UI throttles pointer moves to 40ms, `RfbClient.click` waits 25-50ms between press and release, and key shortcuts wait ~15ms per transition. There is no zero-latency input queue.
 - `RfbClient` tracks every held keysym and mouse button mask; Kill Switch activation and connection teardown release held inputs, and the Web UI sends a best-effort release request on blur. Browser crash or network loss is not a hard guarantee that release delivery succeeds.
 
