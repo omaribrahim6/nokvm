@@ -20,6 +20,7 @@ Use the `t3nokvm` MCP server whenever a task on a macOS machine stalls on a syst
    - Whether a protected prompt (`SecurityAgent`, `UserNotificationCenter`, `CoreServicesUIAgent`, `CoreAuthUI`, Keychain) is open.
 2. Call `mac_screenshot` to view the dialog and confirm button coordinates.
    - By default the image is downscaled to logical size (`imageCoordinateSpace: "logical"`), so image pixels are exactly the coordinates `mac_click`, `mac_move`, `mac_scroll` and `mac_drag` expect.
+   - With several monitors the image shows the whole desktop, and `displays` lists where each screen is in it. Areas that no screen covers are black. `preferScreenCaptureKit` captures only the main screen.
    - Pass `fullResolution: true` only when you need Retina detail; the image is then in framebuffer pixels (`imageCoordinateSpace: "framebuffer"`, size in `framebufferWidth`/`framebufferHeight`), so pass `coordinateSpace: "framebuffer"` to `mac_click`, `mac_move` and `mac_scroll` when using coordinates read from it.
 3. For password-protected dialogs (`SecurityAgent`, Lock Screen, Keychain Access password prompt, Privacy & Security "Use Password..." sheet):
    - If a Touch ID sheet shows **"Use Password..."**, send `mac_key` (`shortcut: "return"`) or click **"Use Password..."** first.
