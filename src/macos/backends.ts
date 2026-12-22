@@ -17,6 +17,7 @@ import {
   relocksOnDisconnect,
   type MacHealthReport,
 } from "./health.js";
+import { LAYOUT_DEPENDENT_KEYS, withAsciiLayout } from "./input-source.js";
 import { inspectFocus, type FocusInspectionResult } from "./prompts.js";
 
 export type CoordinateSpace = "logical" | "framebuffer";
@@ -485,12 +486,14 @@ export async function performTypeText(
     opts.isProtectedContext ?? false,
   );
   if (backend === "rfb") {
-    await exec.withRfb(async (client) => {
-      await client.typeText(opts.text);
-      if (opts.pressEnter) {
-        await client.pressShortcut("return");
-      }
-    });
+    await withAsciiLayout(exec, () =>
+      exec.withRfb(async (client) => {
+        await client.typeText(opts.text);
+        if (opts.pressEnter) {
+          await client.pressShortcut("return");
+        }
+      }),
+    );
     return {
       backendUsed: "rfb",
       action: "type",
@@ -545,9 +548,8 @@ export async function performKeyShortcut(
     opts.isProtectedContext ?? false,
   );
   if (backend === "rfb") {
-    await exec.withRfb(async (client) => {
-      await client.pressShortcut(opts.shortcut);
-    });
+    const press = () => exec.withRfb((client) => client.pressShortcut(opts.shortcut));
+    await (LAYOUT_DEPENDENT_KEYS.test(opts.shortcut) ? withAsciiLayout(exec, press) : press());
     return {
       backendUsed: "rfb",
       action: "key",
