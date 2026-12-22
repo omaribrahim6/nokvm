@@ -1,16 +1,18 @@
 import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
+import { once } from "node:events";
 import { get } from "node:http";
+import { createServer, type AddressInfo, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { T3NoKVMConfigSchema, TargetConfigSchema } from "../src/config/schema.js";
 import { getAuditLogPath, saveConfig } from "../src/config/store.js";
 import { performDrag } from "../src/macos/backends.js";
 import { RfbClient } from "../src/rfb/client.js";
 import { charToKeysym } from "../src/rfb/keysyms.js";
 import { addDirtyRect, TargetSession, type StreamPatchPayload } from "../src/runtime/target-session.js";
-import { TargetExecutor } from "../src/transport/target.js";
+import { openRfbConnection, TargetExecutor } from "../src/transport/target.js";
 import { startWebUiServer } from "../src/ui/server.js";
 import {
   makePatternRgba,
@@ -413,6 +415,52 @@ describe("One-shot input", () => {
       { keysym: charToKeysym("\udc4d"), down: true },
       { keysym: charToKeysym("\udc4d"), down: false },
     ]);
+  });
+});
+
+describe("Connecting while the Mac's clipboard service is frozen", () => {
+  async function connectToSilentServer(pbpasteExitCode: number) {
+    const server = createServer();
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const accepted = once(server, "connection") as Promise<[Socket]>;
+    const probe = vi
+      .spyOn(TargetExecutor.prototype, "execShell")
+      .mockResolvedValue({ stdout: "", stderr: "", exitCode: pbpasteExitCode });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    cleanups.push(() => {
+      vi.useRealTimers();
+      probe.mockRestore();
+      server.close();
+    });
+    const connecting = openRfbConnection(
+      TargetConfigSchema.parse({
+        id: "mac",
+        mode: "local",
+        host: "127.0.0.1",
+        rfbHost: "127.0.0.1",
+        rfbPort: (server.address() as AddressInfo).port,
+      }),
+    );
+    const failure = connecting.then(
+      () => "connected",
+      (err: Error) => err.message,
+    );
+    const [socket] = await accepted;
+    cleanups.push(() => void socket.destroy());
+    await vi.advanceTimersByTimeAsync(4500);
+    return { failure, socket };
+  }
+
+  it("says how to fix it within seconds instead of hanging", async () => {
+    const { failure } = await connectToSilentServer(124);
+    expect(await failure).toMatch(/pboard.*frozen.*t3nokvm recover --target mac/);
+  });
+
+  it("keeps waiting for a slow Mac whose clipboard works", async () => {
+    const { failure, socket } = await connectToSilentServer(0);
+    expect(await Promise.race([failure, Promise.resolve("still waiting")])).toBe("still waiting");
+    socket.destroy();
+    expect(await failure).toMatch(/closed/);
   });
 });
 

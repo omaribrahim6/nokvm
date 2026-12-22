@@ -71,12 +71,47 @@ export function assertRfbTransportAllowed(target: TargetConfig): void {
 
 export interface RfbConnection {
   client: RfbClient;
+  tunnel: ManagedSshTunnel | null;
   close: () => void;
 }
 
 /** Runs actions on connections that outlive a single action. */
 export interface RfbConnections {
   use<T>(target: TargetConfig, fn: (client: RfbClient) => Promise<T>): Promise<T>;
+}
+
+/** A normal login takes 1 to 3 seconds. */
+const SLOW_CONNECT_MS = 4000;
+
+/**
+ * macOS opens the clipboard before it answers the first viewer, so a frozen `pboard` makes the login
+ * hang (measured on macOS 15.7.4, 2026-12-22). When a login is slow, checks for that and says so.
+ */
+async function failFastIfClipboardFrozen(
+  target: TargetConfig,
+  connecting: Promise<void>,
+): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  const frozen = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      new TargetExecutor(target).execShell(withDeadline(2, "pbpaste >/dev/null")).then(
+        (res) => {
+          if (res.exitCode !== 124) return;
+          reject(
+            new Error(
+              `The clipboard service (pboard) on "${target.id}" is frozen, and macOS cannot start Screen Sharing until it restarts. Run \`t3nokvm recover --target ${target.id}\` (or mac_recover_services), then try again.`,
+            ),
+          );
+        },
+        () => undefined,
+      );
+    }, SLOW_CONNECT_MS);
+  });
+  try {
+    await Promise.race([connecting, frozen]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Opens an authenticated Screen Sharing connection, through an SSH tunnel when configured. */
@@ -104,15 +139,18 @@ export async function openRfbConnection(target: TargetConfig): Promise<RfbConnec
       ? resolveSecret(passwordRef, `RFB/Screen Sharing password for ${target.id}`)
       : undefined;
 
-    await client.connect({
-      host,
-      port,
-      username: target.rfbUsername ?? target.sshUser ?? defaultLocalUsername(),
-      password,
-      ignoreClipboard: true,
-      allowInsecureAuth: target.rfbAllowInsecureAuth ?? false,
-    });
-    return { client, close };
+    await failFastIfClipboardFrozen(
+      target,
+      client.connect({
+        host,
+        port,
+        username: target.rfbUsername ?? target.sshUser ?? defaultLocalUsername(),
+        password,
+        ignoreClipboard: true,
+        allowInsecureAuth: target.rfbAllowInsecureAuth ?? false,
+      }),
+    );
+    return { client, tunnel, close };
   } catch (err) {
     close();
     throw err;
