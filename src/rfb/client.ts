@@ -77,6 +77,13 @@ const ENC_APPLE_DISPLAY_INFO_2 = 1105;
 /** macOS sends its screen layout about 0.1 seconds after login, without being asked. */
 const DISPLAY_INFO_WAIT_MS = 1500;
 
+const XK_SPACE = 0x20;
+/**
+ * macOS receives this as the space bar. With an Arabic layout it receives a plain space as
+ * Control+Space, which switches the input source (measured on macOS 15.7.4 on 2026-12-22).
+ */
+const XK_KP_SPACE = 0xff80;
+
 const MIN_APPLE_DH_KEY_LENGTH = 128;
 const MAX_APPLE_DH_KEY_LENGTH = 512;
 const MAX_FB_DIMENSION = 16384;
@@ -481,7 +488,11 @@ export class RfbClient {
       setEnc.writeInt32BE(enc, 4 + idx * 4);
     });
     await this.writeAll(setEnc);
-    if (this.serverVersion.startsWith("RFB 003.889")) await this.readInitialDisplays();
+    if (this.isApple()) await this.readInitialDisplays();
+  }
+
+  private isApple(): boolean {
+    return this.serverVersion.startsWith("RFB 003.889");
   }
 
   private async readInitialDisplays(): Promise<void> {
@@ -1170,7 +1181,7 @@ export class RfbClient {
     buf[0] = 4; // KeyEvent
     buf[1] = down ? 1 : 0;
     buf.writeUInt16BE(0, 2);
-    buf.writeUInt32BE(ks, 4);
+    buf.writeUInt32BE(this.isApple() && ks === XK_SPACE ? XK_KP_SPACE : ks, 4);
     this.unconfirmedInput = true;
     await this.writeAll(buf);
   }

@@ -18,6 +18,7 @@ import {
 import { pullMacClipboard, pushMacClipboard } from "../macos/clipboard.js";
 import { inspectMacHealth, recoverMacServices } from "../macos/health.js";
 import { unlockKeychain } from "../macos/keychain.js";
+import { LAYOUT_DEPENDENT_KEYS, withAsciiLayout } from "../macos/input-source.js";
 import { inspectPromptPositions } from "../macos/prompts.js";
 import { sendWakeOnLan } from "../power/wol.js";
 import { MAX_SCROLL_DELTA } from "../rfb/client.js";
@@ -933,8 +934,10 @@ export async function startWebUiServer(options: StartUiOptions = {}): Promise<{
         const text = String(body["text"] ?? "");
         const session = sessionManager.getOrCreate(target);
         audit.record({ actor: "owner-ui", target: target.id, action: "ui_type", capability: "input", decision: "allow", metadata: { length: text.length } });
-        await session.typeText(text);
-        if (body["pressEnter"]) await session.pressShortcut("return");
+        await withAsciiLayout(exec, async () => {
+          await session.typeText(text);
+          if (body["pressEnter"]) await session.pressShortcut("return");
+        });
         sendJson(res, 200, { ok: true, message: `Typed ${text.length} chars` });
         return;
       }
@@ -944,7 +947,8 @@ export async function startWebUiServer(options: StartUiOptions = {}): Promise<{
         if (rejectIfKilled()) return;
         const shortcut = String(body["shortcut"] ?? "return");
         const session = sessionManager.getOrCreate(target);
-        await session.pressShortcut(shortcut);
+        const press = () => session.pressShortcut(shortcut);
+        await (LAYOUT_DEPENDENT_KEYS.test(shortcut) ? withAsciiLayout(exec, press) : press());
         sendJson(res, 200, { ok: true, message: `Sent ${shortcut}` });
         return;
       }

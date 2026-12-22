@@ -229,7 +229,7 @@ describe("RfbClient integration against mock Apple RFB 003.889 server", () => {
 
     expect(activeServer.receivedPointers.some((p) => p.x === 120 && p.y === 340 && p.mask === 1)).toBe(true);
     expect(activeServer.receivedKeys.some((k) => k.keysym === 0xffeb && k.down)).toBe(true);
-    expect(activeServer.receivedKeys.some((k) => k.keysym === 0x0020 && k.down)).toBe(true);
+    expect(activeServer.receivedKeys.some((k) => k.keysym === 0xff80 && k.down)).toBe(true);
   });
 
   it("rejects invalid Apple ARD credentials cleanly", async () => {
