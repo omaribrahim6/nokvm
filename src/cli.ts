@@ -41,6 +41,7 @@ import {
   manageVirtualDisplay,
   performBrokeredUnlock,
   performClick,
+  performDrag,
   performKeyShortcut,
   performTypeText,
 } from "./macos/backends.js";
@@ -274,6 +275,7 @@ Usage:
   t3nokvm screenshot [--target <id>] [--out <file.png>]
                                              Capture macOS screen over RFB (works at Lock Screen)
   t3nokvm click --x <n> --y <n> [--target <id>]
+  t3nokvm drag --x <n> --y <n> --to-x <n> --to-y <n> [--duration <ms>] [--target <id>]
                                              Click on the macOS screen (policy gated)
   t3nokvm type --text <text> [--target <id>] Type text into the focused UI (policy gated)
   t3nokvm key --shortcut <chord> [--target <id>]
@@ -828,6 +830,20 @@ export async function runCli(argv: string[], io: CliRuntimeIo = {}): Promise<voi
       isProtectedContext: protectedActive,
     });
     stdout(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  if (cmd === "drag") {
+    const [fromX, fromY, toX, toY] = ["x", "y", "to-x", "to-y"].map((name) =>
+      Number.parseFloat(flags.get(name) ?? ""),
+    ) as [number, number, number, number];
+    if (![fromX, fromY, toX, toY].every(Number.isFinite)) {
+      throw new Error("Invalid or missing --x/--y/--to-x/--to-y coordinates for drag.");
+    }
+    const duration = flags.get("duration");
+    const drag = { fromX, fromY, toX, toY, ...(duration ? { durationMs: Number(duration) } : {}) };
+    await enforceInputPolicy("drag", drag);
+    stdout(JSON.stringify(await performDrag(exec, drag), null, 2));
     return;
   }
 

@@ -1,5 +1,5 @@
 import type { BackendType } from "../config/schema.js";
-import { MAX_SCROLL_DELTA } from "../rfb/client.js";
+import { DEFAULT_DRAG_MS, MAX_DRAG_MS, MAX_SCROLL_DELTA } from "../rfb/client.js";
 import { downscaleRgba, encodeRgbaToPngAsync } from "../rfb/png.js";
 import { resolveSecret } from "../security/secrets.js";
 import { shellQuote, type TargetExecutor } from "../transport/target.js";
@@ -311,6 +311,39 @@ export async function performClick(
     backendUsed: "cgevent",
     action: "click",
     details: `CGEvent ${button} click (x${clickCount}) at (${opts.x}, ${opts.y})`,
+  };
+}
+
+/** Always uses Screen Sharing: the DriverKit and CGEvent helpers have no drag command. */
+export async function performDrag(
+  exec: TargetExecutor,
+  opts: {
+    fromX: number;
+    fromY: number;
+    toX: number;
+    toY: number;
+    durationMs?: number;
+    coordinateSpace?: CoordinateSpace;
+  },
+): Promise<InputResult> {
+  assertFiniteCoordinate(opts.fromX, "fromX");
+  assertFiniteCoordinate(opts.fromY, "fromY");
+  assertFiniteCoordinate(opts.toX, "toX");
+  assertFiniteCoordinate(opts.toY, "toY");
+  const durationMs = opts.durationMs ?? DEFAULT_DRAG_MS;
+  if (!Number.isFinite(durationMs) || durationMs < 0 || durationMs > MAX_DRAG_MS) {
+    throw new Error(`Invalid durationMs: must be between 0 and ${MAX_DRAG_MS}.`);
+  }
+  const coordSpace = opts.coordinateSpace ?? "logical";
+  await exec.withRfb(async (client) => {
+    const map = (x: number, y: number) =>
+      resolveRfbCoords(exec, client.width, client.height, x, y, coordSpace);
+    await client.drag(await map(opts.fromX, opts.fromY), await map(opts.toX, opts.toY), durationMs);
+  });
+  return {
+    backendUsed: "rfb",
+    action: "drag",
+    details: `RFB drag from (${opts.fromX}, ${opts.fromY}) to (${opts.toX}, ${opts.toY}) [input ${coordSpace}]`,
   };
 }
 

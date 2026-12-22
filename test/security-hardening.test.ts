@@ -88,6 +88,7 @@ describe("Security Hardening Audit Regressions", () => {
       { name: "mac_click", arguments: { target: "mac", x: 100, y: 100 } },
       { name: "mac_move", arguments: { target: "mac", x: 100, y: 100 } },
       { name: "mac_scroll", arguments: { target: "mac", x: 100, y: 100, deltaY: -3 } },
+      { name: "mac_drag", arguments: { target: "mac", fromX: 1, fromY: 1, toX: 100, toY: 100 } },
       { name: "mac_type", arguments: { target: "mac", text: "hello" } },
       { name: "mac_key", arguments: { target: "mac", shortcut: "return" } },
     ];

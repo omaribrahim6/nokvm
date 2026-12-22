@@ -99,7 +99,7 @@ See [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
 
 ## Documentation
 
-- [T3 Code Setup & 18-Tool MCP Reference](docs/T3_CODE_SETUP.md)
+- [T3 Code Setup & 19-Tool MCP Reference](docs/T3_CODE_SETUP.md)
 - [Empirical macOS Prompt Matrix](docs/PROMPT_MATRIX.md)
 - [Architecture, Watchdog, Power & DFU](docs/ARCHITECTURE.md)
 - [Research Notes (X Thread & macOS Internals)](docs/RESEARCH.md)

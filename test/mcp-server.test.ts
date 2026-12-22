@@ -49,6 +49,7 @@ describe("T3NoKVM T3 Code MCP Server", () => {
     expect(toolNames).toEqual([
       "mac_click",
       "mac_clipboard",
+      "mac_drag",
       "mac_filevault_unlock",
       "mac_inspect_prompts",
       "mac_key",

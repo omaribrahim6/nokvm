@@ -128,7 +128,7 @@ You can also install the bundled T3 Code agent skill from `skills/t3nokvm/SKILL.
 
 In the default `owner-approved` policy mode:
 - Agents can always call read-only tools (`mac_status`, `mac_screenshot`, `mac_inspect_prompts`).
-- Any mutating or protected action (`mac_click`, `mac_move`, `mac_scroll`, `mac_type`, `mac_key`, `mac_unlock_session`, `mac_keychain_unlock`, `mac_filevault_unlock`) is **denied** until you grant a scoped, time-boxed lease locally from an interactive terminal (with Touch ID / macOS owner auth when `t3nokvm-macos` is installed; non-interactive owner automation uses a separate root-owned owner auth token file, never the signing key). Web UI `/api/grant` and `/api/unkill` require the owner session token/cookie and do not prompt for Touch ID.
+- Any mutating or protected action (`mac_click`, `mac_move`, `mac_scroll`, `mac_drag`, `mac_type`, `mac_key`, `mac_unlock_session`, `mac_keychain_unlock`, `mac_filevault_unlock`) is **denied** until you grant a scoped, time-boxed lease locally from an interactive terminal (with Touch ID / macOS owner auth when `t3nokvm-macos` is installed; non-interactive owner automation uses a separate root-owned owner auth token file, never the signing key). Web UI `/api/grant` and `/api/unkill` require the owner session token/cookie and do not prompt for Touch ID.
 - Honest warning: `standard` policy mode allows raw `input` (keyboard/mouse) without a lease, which can drive Spotlight or Terminal; use `owner-approved` for autonomous agents.
 
 ```bash
@@ -155,13 +155,14 @@ Add `--include-destructive` to also run the live Lock Screen suspend + brokered 
 
 ---
 
-## Complete MCP Tool Reference (18 Tools)
+## Complete MCP Tool Reference (19 Tools)
 
 | Tool | Purpose |
 | --- | --- |
 | `mac_status` | Host health (`screensharingd`, `pboard`, Keychain, FileVault, active prompts, policy/kill switch) |
 | `mac_screenshot` | PNG capture over native RFB (works at Lock Screen/LoginWindow) or ScreenCaptureKit |
 | `mac_inspect_prompts` | Detect open `SecurityAgent`, TCC, Keychain, and System Settings prompts + AX button coords |
+| `mac_drag` | Drag from one point to another over `rfb`: select text, move windows, drag files, move sliders |
 | `mac_click` / `mac_move` / `mac_scroll` | Pointer actions routed via `rfb`, `driverkit`, or `cgevent` (auto-scales Retina coords) |
 | `mac_type` / `mac_key` | Keyboard text & macOS shortcuts (`cmd+space`, `escape`, `return`) |
 | `mac_unlock_session` | Zero-exposure brokered unlock for Lock Screen, LoginWindow, or `SecurityAgent` (safety guard requires Lock Screen or `SecCode`-verified Apple-signed secure text field focus) |
