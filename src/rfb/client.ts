@@ -635,20 +635,22 @@ export class RfbClient {
     }
   }
 
-  /**
-   * Resolves once the server has read every input event sent so far. It handles messages in
-   * order, so its answer to a 1x1 update request means the events before the request arrived.
-   */
-  async confirmInput(timeoutMs = 5000): Promise<void> {
-    if (!this.unconfirmedInput) return;
+  /** Resolves once the server has read everything sent so far, by asking it for one pixel. */
+  async roundTrip(timeoutMs: number): Promise<void> {
     const reader = this.requireReader();
     const remainingMs = startDeadline(timeoutMs);
+    await this.requestUpdate(false, { x: 0, y: 0, width: 1, height: 1 });
+    while (true) {
+      const first = await reader.readExact(1, remainingMs());
+      if (await this.readMessageBody(reader, first[0]!, remainingMs)) return;
+    }
+  }
+
+  /** Resolves once the server has read every input event sent so far. */
+  async confirmInput(timeoutMs = 5000): Promise<void> {
+    if (!this.unconfirmedInput) return;
     try {
-      await this.requestUpdate(false, { x: 0, y: 0, width: 1, height: 1 });
-      while (true) {
-        const first = await reader.readExact(1, remainingMs());
-        if (await this.readMessageBody(reader, first[0]!, remainingMs)) break;
-      }
+      await this.roundTrip(timeoutMs);
     } catch (err) {
       throw new Error("Input was sent, but the Mac did not confirm receiving it.", { cause: err });
     }

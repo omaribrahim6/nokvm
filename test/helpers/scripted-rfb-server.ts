@@ -76,8 +76,11 @@ export interface ScriptedRfbServer {
   /** KeyEvent and PointerEvent messages received, in order. */
   inputs: Array<{ keysym: number; down: boolean } | { x: number; y: number; mask: number }>;
   connectionCount: () => number;
-  /** Stops answering every request, like a peer that vanished without closing the socket. */
+  /** Stops answering on the connections open now, like a peer that vanished without closing the socket. */
   goSilent: () => void;
+  /** Drops every open connection, like a Mac that restarted Screen Sharing. */
+  dropConnections: () => void;
+  openConnections: () => number;
   close: () => Promise<void>;
 }
 
@@ -92,7 +95,7 @@ export async function startScriptedRfbServer(
   let awaitingIncSocket: Socket | null = null;
   const inputs: ScriptedRfbServer["inputs"] = [];
   let connections = 0;
-  let silent = false;
+  const silenced = new Set<Socket>();
 
   const server: Server = createServer((socket) => {
     sockets.add(socket);
@@ -144,7 +147,7 @@ export async function startScriptedRfbServer(
             if (buf.length < 10) return;
             const inc = buf[1] === 1;
             buf = buf.subarray(10);
-            if (silent) continue;
+            if (silenced.has(socket)) continue;
             if (!inc) {
               if (!sentFirst) {
                 sentFirst = true;
@@ -186,8 +189,12 @@ export async function startScriptedRfbServer(
     inputs,
     connectionCount: () => connections,
     goSilent: () => {
-      silent = true;
+      for (const s of sockets) silenced.add(s);
     },
+    dropConnections: () => {
+      for (const s of sockets) s.destroy();
+    },
+    openConnections: () => sockets.size,
     pushIncremental(msg: Buffer) {
       if (awaitingIncSocket && !awaitingIncSocket.destroyed) {
         const s = awaitingIncSocket;
