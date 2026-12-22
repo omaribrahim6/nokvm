@@ -37,6 +37,8 @@ export interface TargetSessionOptions {
   autoReconnect?: boolean;
   initialReconnectDelayMs?: number;
   maxReconnectDelayMs?: number;
+  /** Silence on an unchanged desktop before the server is probed for liveness. */
+  idleProbeMs?: number;
   isKilled?: () => boolean;
 }
 
@@ -87,6 +89,7 @@ export class TargetSession extends EventEmitter {
   private readonly autoReconnect: boolean;
   private readonly initialReconnectDelayMs: number;
   private readonly maxReconnectDelayMs: number;
+  private readonly idleProbeMs: number;
   private readonly isKilled?: () => boolean;
 
   constructor(
@@ -97,6 +100,7 @@ export class TargetSession extends EventEmitter {
     this.autoReconnect = options.autoReconnect ?? true;
     this.initialReconnectDelayMs = options.initialReconnectDelayMs ?? 1000;
     this.maxReconnectDelayMs = options.maxReconnectDelayMs ?? 15000;
+    this.idleProbeMs = options.idleProbeMs ?? 60_000;
     this.isKilled = options.isKilled;
   }
 
@@ -392,8 +396,7 @@ export class TargetSession extends EventEmitter {
           client.isConnected()
         ) {
           await client.requestUpdate(true);
-          // RFC 6143 allows long waits when desktop is completely idle
-          const update = await client.readNextUpdate(60_000);
+          const update = await client.waitForUpdate({ idleProbeMs: this.idleProbeMs });
           if (this.streamingClient !== client || this.closed || this.isKilledNow()) break;
           if (update.resized) {
             await client.requestUpdate(false);

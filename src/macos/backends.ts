@@ -1,4 +1,5 @@
 import type { BackendType } from "../config/schema.js";
+import { MAX_SCROLL_DELTA } from "../rfb/client.js";
 import { downscaleRgba, encodeRgbaToPngAsync } from "../rfb/png.js";
 import { resolveSecret } from "../security/secrets.js";
 import { shellQuote, type TargetExecutor } from "../transport/target.js";
@@ -94,8 +95,10 @@ function validateClickCount(clickCount: number): number {
 }
 
 function validateDeltaY(deltaY: number): number {
-  if (typeof deltaY !== "number" || !Number.isFinite(deltaY) || deltaY < -50 || deltaY > 50) {
-    throw new Error(`Invalid deltaY: must be a finite number between -50 and 50.`);
+  if (typeof deltaY !== "number" || !Number.isFinite(deltaY) || Math.abs(deltaY) > MAX_SCROLL_DELTA) {
+    throw new Error(
+      `Invalid deltaY: must be a finite number between -${MAX_SCROLL_DELTA} and ${MAX_SCROLL_DELTA}.`,
+    );
   }
   return deltaY;
 }
