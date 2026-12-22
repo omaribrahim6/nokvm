@@ -38,7 +38,7 @@ export function formatDoctorChecklist(input: DoctorInput): { lines: string[]; fa
   checks.push(
     health.macosHelperAvailable
       ? ["OK", "t3nokvm-macos helper is installed"]
-      : ["WARN", "t3nokvm-macos helper is missing: password-field focus checks, prompt button positions, session unlock on an unlocked screen, and virtual displays are off. Screen, input and prompt detection still work. Run scripts/setup-macos-host.sh on the Mac."],
+      : ["WARN", "t3nokvm-macos helper is missing: password-field focus checks, prompt button positions and virtual displays are off. Screen, input, prompt detection and password prompts still work. Run scripts/setup-macos-host.sh on the Mac."],
   );
 
   if ("error" in input.keychain) {
