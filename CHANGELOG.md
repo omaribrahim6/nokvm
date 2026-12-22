@@ -5,6 +5,15 @@ All notable changes to `t3nokvm` will be documented in this file.
 ## [Unreleased]
 
 ### Fixed
+- **Web KVM stream dropped on real screens**: a viewer was disconnected as soon as one frame exceeded Node's socket buffer, so any normal-size desktop never streamed. Slow viewers now skip outdated frames and resync with the newest one; only a viewer that stops reading is disconnected.
+- **Large Zlib rectangles**: the size limit follows the rectangle's dimensions instead of a flat 1 MiB, so detailed full-screen updates no longer kill the connection.
+- **Idle desktops**: an unchanged screen no longer times out and reconnects every 60 seconds. The client probes the server with a 1x1 refresh and disconnects only if it does not answer.
+- **Web KVM input order**: keyboard, pointer and wheel events are sent in order through one batched `/api/input` endpoint, which replaces `/api/pointer`, `/api/scroll` and `/api/key-raw`.
+- **Stuck keys**: releasing Shift before a letter, or using a Command shortcut from a Mac browser, no longer leaves the key held on the remote Mac.
+- **Scroll distance**: `mac_scroll` sends up to the documented 50 steps over RFB (it stopped at 20), and `deltaY: 0` does nothing.
+- **`t3nokvm ui`**: a port already in use gives a clear error, and Ctrl+C or SIGTERM releases held input and closes the SSH tunnel.
+- **Web KVM status polling**: requests no longer overlap, pause while the tab is hidden, and read only the end of the audit log.
+- **Dependencies**: `zod` 4.6.7 resolves GHSA-mrhx-c7xc-m3w5.
 - **Shared input guard (`src/security/input-guard.ts`)**: CLI `click`/`type`/`key`/`scroll` now run the same fail-closed protected-prompt and AX secure-field escalation as MCP tools, instead of a weaker CLI-only check.
 - **`verify` capabilities**: CLI and `mac_verify_prompts` require every capability the selected scenarios use (`virtual-display`, `service-recovery`, `keychain`, `unlock-session`), not only `protected-prompt`.
 - **Plaintext RFB guard on the streaming path**: `TargetSession` refuses non-loopback direct RFB without `rfbAllowPlaintextLan` and tunnels with `sshHostKeyStrict: false`, matching one-shot commands.
