@@ -12,6 +12,10 @@ All notable changes to `t3nokvm` will be documented in this file.
 - Prompt and focus inspection run in parallel before each input action.
 
 ### Fixed
+- **Lock screen unlock**: `mac_unlock_session` and `t3nokvm unlock` reported success without checking. They now wait until the Mac is unlocked, fail if it stays locked, and warn when macOS will lock it again on disconnect.
+- **Admin commands work without passwordless sudo**: `recover --restore-state`, `recover --screensharing`, the planned FileVault restart and the power settings use the configured login password, sent over stdin and never cached. Before, they failed on most Macs.
+- **A frozen clipboard service no longer hangs the connection**: macOS opens the clipboard before it answers the first viewer, so a frozen `pboard` blocked every new Screen Sharing connection. t3nokvm now detects this in about 7 seconds and says to run `recover`. Connections that are already open keep working.
+- **`recover` keeps your clipboard**: it always restarted `pboard`, which discarded whatever was copied. It now restarts it only when it does not respond.
 - **Admin password prompts can be unlocked over SSH**: `mac_unlock_session` always refused on an unlocked screen, because its focus check needs an Accessibility permission SSH does not have. It now also accepts secure keyboard input held by the frontmost, Apple-signed macOS prompt. This needs no permission and no helper. Password boxes drawn by other processes are still refused.
 - **Works on a Mac with no developer tools**: prompt detection, display size, clipboard and the `pboard` check used `python3` and `swift`, which on a stock Mac are stubs that open an install dialog. Without the Swift helper every input was refused. They now use `osascript` and `perl`, which ship with macOS.
 - **Privacy & Security page is protected again**: the Swift helper never recognised System Settings, so its Privacy & Security switches needed no lease. Input now needs a `protected-prompt` lease while that page is showing, and only then. Other System Settings pages do not. Rebuild the helper with `scripts/setup-macos-host.sh`.
