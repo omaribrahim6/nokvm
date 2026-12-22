@@ -4,6 +4,9 @@ All notable changes to `t3nokvm` will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **`mac_drag`** and `t3nokvm drag`: press at one point, move to another and release, for selecting text, moving windows, dragging files and moving sliders. It follows the same prompt check and lease rules as `mac_click`.
+
 ### Changed
 - **MCP actions reuse one connection**: `t3nokvm mcp` keeps a Screen Sharing connection open per target instead of a new SSH tunnel and login for every call. On a test Mac, moves and scrolls went from about 1.85s to 0.37s and repeat screenshots from about 1.7s to 0.49s. The connection closes after 2 idle minutes, when the kill switch engages, when the target's configuration changes, or when the MCP client disconnects.
 - Prompt and focus inspection run in parallel before each input action.
