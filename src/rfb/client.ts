@@ -78,6 +78,11 @@ const MAX_TYPE_TEXT_CHARS = 4096;
 const MAX_SHORTCUT_KEYS = 8;
 /** Largest wheel delta accepted by any input surface; one wheel click is sent per unit. */
 export const MAX_SCROLL_DELTA = 50;
+export const DEFAULT_DRAG_MS = 400;
+export const MAX_DRAG_MS = 5000;
+const DRAG_STEP_MS = 15;
+/** Pause after pressing and before releasing, so apps register the drag and its drop target. */
+const DRAG_DWELL_MS = 100;
 /** Zlib's 16 KiB default splits a Retina frame into over 1300 chunks. */
 const INFLATE_CHUNK_BYTES = 1024 * 1024;
 const EMPTY_BUFFER = Buffer.alloc(0);
@@ -978,6 +983,30 @@ export class RfbClient {
         await delay(50);
       }
     }
+  }
+
+  /** Presses at `from`, moves to `to` over `durationMs`, and releases there. */
+  async drag(
+    from: { x: number; y: number },
+    to: { x: number; y: number },
+    durationMs = DEFAULT_DRAG_MS,
+  ): Promise<void> {
+    await this.sendPointerEvent(from.x, from.y, 0);
+    await delay(25);
+    await this.sendPointerEvent(from.x, from.y, 1);
+    await delay(DRAG_DWELL_MS);
+    const steps = Math.max(1, Math.round(durationMs / DRAG_STEP_MS));
+    for (let step = 1; step <= steps; step++) {
+      const progress = step / steps;
+      await this.sendPointerEvent(
+        from.x + (to.x - from.x) * progress,
+        from.y + (to.y - from.y) * progress,
+        1,
+      );
+      await delay(DRAG_STEP_MS);
+    }
+    await delay(DRAG_DWELL_MS);
+    await this.sendPointerEvent(to.x, to.y, 0);
   }
 
   async scroll(x: number, y: number, deltaY: number): Promise<void> {

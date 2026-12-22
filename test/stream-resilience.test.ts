@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { T3NoKVMConfigSchema, TargetConfigSchema } from "../src/config/schema.js";
 import { getAuditLogPath, saveConfig } from "../src/config/store.js";
+import { performDrag } from "../src/macos/backends.js";
 import { RfbClient } from "../src/rfb/client.js";
 import { charToKeysym } from "../src/rfb/keysyms.js";
 import { addDirtyRect, TargetSession, type StreamPatchPayload } from "../src/runtime/target-session.js";
@@ -385,6 +386,22 @@ describe("One-shot input", () => {
     server.goSilent();
     await client.move(7, 9);
     await expect(client.confirmInput(100)).rejects.toThrow(/did not confirm/);
+  });
+
+  it("drags by holding the button along the whole path and releasing at the end", async () => {
+    const { server, executor } = await startInputServer();
+    const drag = { fromX: 2, fromY: 3, toX: 12, toY: 8, durationMs: 60 };
+    await performDrag(executor, { ...drag, coordinateSpace: "framebuffer" });
+    const events = server.inputs as Array<{ x: number; y: number; mask: number }>;
+    expect(events.slice(0, 2)).toEqual([
+      { x: 2, y: 3, mask: 0 },
+      { x: 2, y: 3, mask: 1 },
+    ]);
+    expect(events.slice(1, -1).every((e) => e.mask === 1)).toBe(true);
+    expect(events.length).toBeGreaterThan(5);
+    expect(events.at(-2)).toEqual({ x: 12, y: 8, mask: 1 });
+    expect(events.at(-1)).toEqual({ x: 12, y: 8, mask: 0 });
+    await expect(performDrag(executor, { ...drag, durationMs: 60_000 })).rejects.toThrow(/durationMs/);
   });
 
   it("types emoji as the two UTF-16 halves macOS accepts", async () => {

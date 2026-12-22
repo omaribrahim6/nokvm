@@ -20,6 +20,7 @@ import {
   manageVirtualDisplay,
   performBrokeredUnlock,
   performClick,
+  performDrag,
   performKeyShortcut,
   performMove,
   performScroll,
@@ -48,7 +49,7 @@ import {
 } from "../macos/prompts.js";
 import { executePowerCycle } from "../power/provider.js";
 import { sendWakeOnLan } from "../power/wol.js";
-import { MAX_SCROLL_DELTA } from "../rfb/client.js";
+import { DEFAULT_DRAG_MS, MAX_DRAG_MS, MAX_SCROLL_DELTA } from "../rfb/client.js";
 import { AuditLogger } from "../security/audit.js";
 import { enforceInputGuard } from "../security/input-guard.js";
 import { PolicyEngine, type Capability } from "../security/policy.js";
@@ -513,7 +514,38 @@ export function createNoKvmMcpServer(options: CreateServerOptions = {}): McpServ
     },
   );
 
-  // 7. mac_type
+  // 7. mac_drag
+  server.tool(
+    "mac_drag",
+    "Press the left button at (fromX, fromY), drag to (toX, toY) and release. Use it to select text, move or resize windows, drag files, and move sliders. Raise durationMs if an app misses a fast drag. Escalates to requiring a protected-prompt lease when a protected prompt is active or prompt inspection is unavailable.",
+    {
+      target: z.string().optional(),
+      fromX: z.number(),
+      fromY: z.number(),
+      toX: z.number(),
+      toY: z.number(),
+      durationMs: z
+        .number()
+        .int()
+        .min(0)
+        .max(MAX_DRAG_MS)
+        .optional()
+        .describe(`How long the movement takes (default ${DEFAULT_DRAG_MS})`),
+      coordinateSpace: CoordinateSpaceArg,
+    },
+    async ({ target, ...drag }) => {
+      const { exec } = await guardInput("mac_drag", target, {
+        ...drag,
+        coordinateSpace: drag.coordinateSpace ?? "logical",
+      });
+      const res = await performDrag(exec, drag);
+      return {
+        content: [{ type: "text", text: JSON.stringify(res, null, 2) }],
+      };
+    },
+  );
+
+  // 8. mac_type
   server.tool(
     "mac_type",
     "Type non-secret text into the focused macOS UI element. Never pass passwords here; use mac_unlock_session or mac_keychain_unlock for owner-brokered credentials. Escalates to requiring a protected-prompt lease when a protected prompt is active or prompt inspection is unavailable.",
@@ -541,7 +573,7 @@ export function createNoKvmMcpServer(options: CreateServerOptions = {}): McpServ
     },
   );
 
-  // 8. mac_key
+  // 9. mac_key
   server.tool(
     "mac_key",
     "Send a macOS key or shortcut (e.g., 'return', 'escape', 'tab', 'cmd+space', 'cmd+w'). Escalates to requiring a protected-prompt lease when a protected prompt is active or prompt inspection is unavailable.",
@@ -566,7 +598,7 @@ export function createNoKvmMcpServer(options: CreateServerOptions = {}): McpServ
     },
   );
 
-  // 9. mac_unlock_session (Zero-Exposure Secret Broker!)
+  // 10. mac_unlock_session (Zero-Exposure Secret Broker!)
   server.tool(
     "mac_unlock_session",
     "Unlock the macOS Lock Screen, LoginWindow, or an active SecurityAgent password dialog using the owner-brokered password. The password never enters the model context or logs.",
@@ -587,7 +619,7 @@ export function createNoKvmMcpServer(options: CreateServerOptions = {}): McpServ
     },
   );
 
-  // 10. mac_keychain_unlock
+  // 11. mac_keychain_unlock
   server.tool(
     "mac_keychain_unlock",
     "Unlock macOS login.keychain-db using the owner-brokered password without exposing it to the agent, and optionally harden settings to stop disconnects and sleep from locking the keychain.",
@@ -616,7 +648,7 @@ export function createNoKvmMcpServer(options: CreateServerOptions = {}): McpServ
     },
   );
 
-  // 11. mac_filevault_unlock
+  // 12. mac_filevault_unlock
   server.tool(
     "mac_filevault_unlock",
     "Unlock a FileVault-locked Apple Silicon Mac running macOS 26+ (Tahoe) over native pre-boot SSH, or perform an authenticated reboot (fdesetup authrestart) on macOS 13-27.",
@@ -653,7 +685,7 @@ export function createNoKvmMcpServer(options: CreateServerOptions = {}): McpServ
     },
   );
 
-  // 12. mac_recover_services
+  // 13. mac_recover_services
   server.tool(
     "mac_recover_services",
     "Heal hung macOS remote-control services without rebooting: restarts stuck pboard (clipboard daemon), optionally restarts screensharingd, sets RestoreMachineState=NO to stop disconnect locks, and starts caffeinate.",
@@ -689,7 +721,7 @@ export function createNoKvmMcpServer(options: CreateServerOptions = {}): McpServ
     },
   );
 
-  // 13. mac_virtual_display
+  // 14. mac_virtual_display
   server.tool(
     "mac_virtual_display",
     "Inspect, start, or stop a persistent headless CGVirtualDisplay via t3nokvm-macos (eliminating physical HDMI dummy plugs and display-collapse locks).",
@@ -715,7 +747,7 @@ export function createNoKvmMcpServer(options: CreateServerOptions = {}): McpServ
     },
   );
 
-  // 14. mac_verify_prompts
+  // 15. mac_verify_prompts
   server.tool(
     "mac_verify_prompts",
     "Run the empirical macOS verification harness on the target Mac across RFB, DriverKit HID, and CGEvent backends and write a Markdown + JSON evidence report.",
@@ -767,7 +799,7 @@ export function createNoKvmMcpServer(options: CreateServerOptions = {}): McpServ
     },
   );
 
-  // 15. mac_clipboard (explicit timeout-isolated push/pull, never auto-synced)
+  // 16. mac_clipboard (explicit timeout-isolated push/pull, never auto-synced)
   server.tool(
     "mac_clipboard",
     "Explicitly pull or push Mac clipboard text with a strict 2-second deadline, decoupled from RFB video/input so a hung pboard never stalls control.",
@@ -790,7 +822,7 @@ export function createNoKvmMcpServer(options: CreateServerOptions = {}): McpServ
     },
   );
 
-  // 16. mac_wake_on_lan
+  // 17. mac_wake_on_lan
   server.tool(
     "mac_wake_on_lan",
     "Send Wake-on-LAN UDP magic packets to wake a sleeping Mac on the local subnet without external hardware.",
@@ -817,7 +849,7 @@ export function createNoKvmMcpServer(options: CreateServerOptions = {}): McpServ
     },
   );
 
-  // 17. mac_power_status
+  // 18. mac_power_status
   server.tool(
     "mac_power_status",
     "Inspect or configure native macOS power/freeze recovery (pmset autorestart, Wake-on-LAN womp, systemsetup restartfreeze, Ethernet MAC, and Apple Lights Out Management hardware eligibility).",
@@ -849,7 +881,7 @@ export function createNoKvmMcpServer(options: CreateServerOptions = {}): McpServ
     },
   );
 
-  // 18. mac_power_cycle (optional smart plug adapter with cooldown interlock)
+  // 19. mac_power_cycle (optional smart plug adapter with cooldown interlock)
   server.tool(
     "mac_power_cycle",
     "Trigger an optional owner-configured smart plug (Shelly Gen2, Tasmota, Home Assistant, Generic HTTP) to hard power-cycle a frozen AC-powered desktop Mac (Mac mini/Studio/Pro) with a device-side auto-restore timer and 120s cooldown.",
