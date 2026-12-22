@@ -12,6 +12,7 @@ All notable changes to `t3nokvm` will be documented in this file.
 - Prompt and focus inspection run in parallel before each input action.
 
 ### Fixed
+- **Typing with a non-English keyboard layout**: while the Mac used an Arabic layout, spaces and ``' , . / 0 ; = ` `` were lost, and each space switched the user's input source. Typing now uses the Mac's English layout and restores the user's afterwards. Shortcuts such as `cmd+,` do the same, and the space bar works with any layout.
 - **More than one monitor**: with a second screen attached, clicks landed in the wrong place and screenshots squashed both screens into one. t3nokvm now reads the screen layout the Mac sends, so coordinates are exact on every screen, for any arrangement and any mix of Retina and normal monitors. A screenshot shows the whole desktop, and its pixels are still the coordinates `mac_click` expects. `mac_screenshot` lists the screens when there is more than one.
 - **Input with uneven monitors**: when no screen covered the top-left corner of the desktop, input was reported as not confirmed and an idle stream disconnected.
 - **Monitors plugged in or removed during a session** are picked up before the next action.
