@@ -25,7 +25,7 @@ export interface DetectedPrompt {
 }
 
 export interface PromptInspectionResult {
-  source: "t3nokvm-macos-helper" | "quartz-window-list" | "unavailable";
+  source: "t3nokvm-macos-helper" | "window-list" | "unavailable";
   available: boolean;
   hasProtectedPrompt: boolean;
   prompts: DetectedPrompt[];
@@ -64,6 +64,24 @@ const PROTECTED_OWNERS: Record<string, DetectedPrompt["kind"]> = {
   "Keychain Circle Notification": "keychain",
 };
 
+/**
+ * Lists on-screen windows larger than 80x40. Window titles are present only when the caller has
+ * Screen Recording permission, so `windowTitle` is null when macOS withholds it.
+ */
+const LIST_WINDOWS_JXA = `
+ObjC.import("CoreGraphics");
+const list = $.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly, $.kCGNullWindowID);
+const windows = ObjC.deepUnwrap(ObjC.castRefToObject(list));
+if (!Array.isArray(windows)) throw new Error("No window list: is a user logged in at the screen?");
+JSON.stringify(windows.map((w) => ({
+  ownerName: String(w.kCGWindowOwnerName || ""),
+  windowTitle: w.kCGWindowName === undefined ? null : String(w.kCGWindowName),
+  pid: w.kCGWindowOwnerPID,
+  layer: w.kCGWindowLayer,
+  bounds: { x: w.kCGWindowBounds.X, y: w.kCGWindowBounds.Y, width: w.kCGWindowBounds.Width, height: w.kCGWindowBounds.Height },
+})).filter((w) => w.bounds.width > 80 && w.bounds.height > 40));
+`;
+
 export async function inspectActivePrompts(
   exec: TargetExecutor,
 ): Promise<PromptInspectionResult> {
@@ -88,36 +106,15 @@ export async function inspectActivePrompts(
         };
       }
     } catch {
-      // Fall through to Quartz window list fallback
+      // Fall through to the window list fallback
     }
   }
 
-  // 2. Fallback: inspect on-screen window list via macOS system python3 + Quartz
-  const py = [
-    "import json, sys",
-    "try:",
-    "    import Quartz",
-    "    wins = Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionOnScreenOnly, Quartz.kCGNullWindowID)",
-    "    if wins is None:",
-    "        print(json.dumps({'error': 'CGWindowListCopyWindowInfo returned None'}))",
-    "        sys.exit(2)",
-    "    out = []",
-    "    for w in wins:",
-    "        owner = str(w.get('kCGWindowOwnerName', ''))",
-    "        name = str(w.get('kCGWindowName', ''))",
-    "        layer = int(w.get('kCGWindowLayer', 0))",
-    "        b = w.get('kCGWindowBounds', {}) or {}",
-    "        if owner in ('SecurityAgent', 'CoreServicesUIAgent', 'UserNotificationCenter', 'universalAccessAuthWarn', 'CoreAuthUI', 'LocalAuthenticationUIAgent', 'AuthenticationServicesAgent', 'loginwindow', 'System Settings', 'System Preferences') and float(b.get('Width', 0)) > 80 and float(b.get('Height', 0)) > 40:",
-    "            out.append({'ownerName': owner, 'windowTitle': name, 'pid': int(w.get('kCGWindowOwnerPID', 0)), 'layer': layer, 'bounds': {'x': float(b.get('X', 0)), 'y': float(b.get('Y', 0)), 'width': float(b.get('Width', 0)), 'height': float(b.get('Height', 0))}})",
-    "    print(json.dumps(out))",
-    "except Exception as e:",
-    "    print(json.dumps({'error': str(e)}))",
-    "    sys.exit(2)",
-  ].join("\n");
-
-  const res = await exec.execShell(`/usr/bin/python3 -c ${shellQuote(py)}`, {
-    timeoutMs: 8000,
-  });
+  // 2. Fallback for Macs without the helper: read the window list with built-in `osascript`
+  const res = await exec.execShell(
+    `/usr/bin/osascript -l JavaScript -e ${shellQuote(LIST_WINDOWS_JXA)}`,
+    { timeoutMs: 8000 },
+  );
 
   if (res.exitCode !== 0) {
     return {
@@ -138,7 +135,7 @@ export async function inspectActivePrompts(
       available: false,
       hasProtectedPrompt: false,
       prompts: [],
-      error: `Failed to parse Quartz prompt inspection output: ${err instanceof Error ? err.message : String(err)}`,
+      error: `Failed to parse window list: ${err instanceof Error ? err.message : String(err)}`,
     };
   }
 
@@ -159,7 +156,7 @@ export async function inspectActivePrompts(
   const prompts: DetectedPrompt[] = [];
   for (const item of raw as Array<{
     ownerName: string;
-    windowTitle: string;
+    windowTitle: string | null;
     pid: number;
     layer: number;
     bounds: { x: number; y: number; width: number; height: number };
@@ -168,11 +165,12 @@ export async function inspectActivePrompts(
     if (
       !kind &&
       (item.ownerName === "System Settings" || item.ownerName === "System Preferences") &&
-      /Privacy|Security|Accessibility|Screen|Disk|Extensions/i.test(item.windowTitle)
+      (item.windowTitle === null ||
+        /Privacy|Security|Accessibility|Screen|Disk|Extensions/i.test(item.windowTitle))
     ) {
       kind = "system-settings-privacy";
     }
-    if (kind === "security-agent" && /keychain/i.test(item.windowTitle)) {
+    if (kind === "security-agent" && /keychain/i.test(item.windowTitle ?? "")) {
       kind = "keychain";
     }
     // Ignore background loginwindow wallpaper layers (layer < 0)
@@ -183,7 +181,7 @@ export async function inspectActivePrompts(
       prompts.push({
         kind,
         ownerName: item.ownerName,
-        windowTitle: item.windowTitle,
+        windowTitle: item.windowTitle ?? "",
         pid: item.pid,
         bounds: item.bounds,
         buttons: [],
@@ -193,7 +191,7 @@ export async function inspectActivePrompts(
   }
 
   return {
-    source: "quartz-window-list",
+    source: "window-list",
     available: true,
     hasProtectedPrompt: prompts.length > 0,
     prompts,

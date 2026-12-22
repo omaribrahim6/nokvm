@@ -73,6 +73,9 @@ enum AccessibilityInspector {
         "com.apple.systempreferences": "system-settings-privacy",
     ]
 
+    /// Read-only system volume locations. System Settings lives in `/System/Applications/`.
+    private static let systemPathPrefixes = ["/System/Library/", "/System/Applications/"]
+
     /// Resolves a PID to a Security.framework `SecCode` and validates it against the
     /// Apple platform anchor plus a verified signing identifier and system path.
     /// Returns `(false, nil)` on any error (fail closed).
@@ -83,7 +86,7 @@ enum AccessibilityInspector {
         let pathLen = proc_pidpath(pid, &pathBuffer, UInt32(pathBuffer.count))
         guard pathLen > 0 else { return (false, nil) }
         let executablePath = String(cString: pathBuffer)
-        guard executablePath.hasPrefix("/System/Library/") else { return (false, nil) }
+        guard systemPathPrefixes.contains(where: executablePath.hasPrefix) else { return (false, nil) }
 
         var secCode: SecCode?
         let attributes = [kSecGuestAttributePid as String: NSNumber(value: pid)] as CFDictionary
