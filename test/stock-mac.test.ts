@@ -4,7 +4,7 @@ import { TargetConfigSchema } from "../src/config/schema.js";
 import { getLogicalDisplaySize } from "../src/macos/backends.js";
 import { pullMacClipboard, pushMacClipboard } from "../src/macos/clipboard.js";
 import { inspectMacHealth, recoverMacServices } from "../src/macos/health.js";
-import { detectProtectedPrompts, inspectActivePrompts } from "../src/macos/prompts.js";
+import { detectProtectedPrompts, inspectActivePrompts, type ListedWindow } from "../src/macos/prompts.js";
 import type { ExecResult } from "../src/transport/ssh.js";
 import { TargetExecutor, withDeadline } from "../src/transport/target.js";
 
@@ -22,25 +22,52 @@ function stockMac(result: Partial<ExecResult> = {}, windows: unknown[] = []) {
   return { exec, scripts };
 }
 
-const windowOf = (ownerName: string, windowTitle: string | null) => ({
+const EXTENSIONS = "/System/Library/ExtensionKit/Extensions";
+let nextNumber = 1;
+const windowOf = (ownerName: string, ownerPath: string, onScreen = true, width = 499): ListedWindow => ({
+  number: nextNumber++,
+  onScreen,
   ownerName,
-  windowTitle,
+  ownerPath,
+  windowTitle: "",
   pid: 42,
   layer: 0,
-  bounds: { x: 1, y: 2, width: 260, height: 308 },
+  bounds: { x: 951, y: 38, width, height: 835 },
 });
+const settings = (onScreen = true) =>
+  windowOf("System Settings", "/System/Applications/System Settings.app/Contents/MacOS/System Settings", onScreen, 715);
+const privacyPage = () =>
+  windowOf("Privacy & Security", `${EXTENSIONS}/SecurityPrivacyExtension.appex/Contents/MacOS/SecurityPrivacyExtension`, false);
+const soundPage = () => windowOf("Sound", `${EXTENSIONS}/Sound.appex/Contents/MacOS/Sound`, false);
+const app = (name: string) => windowOf(name, `/Applications/${name}.app/Contents/MacOS/${name}`);
 
 describe("Macs without the helper or Xcode Command Line Tools", () => {
   it("allows ordinary input when no protected window is open", async () => {
-    const { exec } = stockMac({}, [windowOf("TextEdit", null), windowOf("System Settings", "Wi-Fi")]);
+    const { exec } = stockMac({}, [app("TextEdit"), settings(), soundPage()]);
     expect(await detectProtectedPrompts(exec)).toMatchObject({ protectedActive: false, available: true });
   });
 
-  it("detects password prompts, and System Settings when macOS hides its title", async () => {
-    const { exec } = stockMac({}, [windowOf("SecurityAgent", null), windowOf("System Settings", null)]);
+  it("detects password prompts, but not ones that are off screen", async () => {
+    const agent = "/System/Library/Frameworks/Security.framework/SecurityAgent";
+    const { exec } = stockMac({}, [windowOf("SecurityAgent", agent)]);
     const { prompts, source } = await inspectActivePrompts(exec);
     expect(source).toBe("window-list");
-    expect(prompts.map((p) => p.kind)).toEqual(["security-agent", "system-settings-privacy"]);
+    expect(prompts.map((p) => p.kind)).toEqual(["security-agent"]);
+    const hidden = stockMac({}, [windowOf("SecurityAgent", agent, false)]);
+    expect(await detectProtectedPrompts(hidden.exec)).toMatchObject({ protectedActive: false });
+  });
+
+  it("protects System Settings only while the Privacy & Security page is showing", async () => {
+    const kinds = async (windows: ListedWindow[]) =>
+      (await inspectActivePrompts(stockMac({}, windows).exec)).prompts.map((p) => p.kind);
+    const showing = ["system-settings-privacy"];
+    expect(await kinds([settings(), privacyPage()])).toEqual(showing);
+    // The window of the page that was left behind can linger.
+    expect(await kinds([settings(), privacyPage(), soundPage()])).toEqual([]);
+    expect(await kinds([settings(), privacyPage(), soundPage(), privacyPage()])).toEqual(showing);
+    expect(await kinds([settings(false), privacyPage()])).toEqual([]);
+    // Newer windows of ordinary apps do not lift the protection.
+    expect(await kinds([settings(), privacyPage(), app("TextEdit")])).toEqual(showing);
   });
 
   it("never runs the python3 or swift stubs, which open an install dialog on the Mac", async () => {

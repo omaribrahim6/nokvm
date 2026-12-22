@@ -70,11 +70,8 @@ enum AccessibilityInspector {
         "com.apple.LocalAuthenticationUIAgent": "security-agent",
         "com.apple.AuthenticationServicesAgent": "security-agent",
         "com.apple.loginwindow": "loginwindow",
-        "com.apple.systempreferences": "system-settings-privacy",
+        "com.apple.settings.PrivacySecurity.extension": "system-settings-privacy",
     ]
-
-    /// Read-only system volume locations. System Settings lives in `/System/Applications/`.
-    private static let systemPathPrefixes = ["/System/Library/", "/System/Applications/"]
 
     /// Resolves a PID to a Security.framework `SecCode` and validates it against the
     /// Apple platform anchor plus a verified signing identifier and system path.
@@ -86,7 +83,7 @@ enum AccessibilityInspector {
         let pathLen = proc_pidpath(pid, &pathBuffer, UInt32(pathBuffer.count))
         guard pathLen > 0 else { return (false, nil) }
         let executablePath = String(cString: pathBuffer)
-        guard systemPathPrefixes.contains(where: executablePath.hasPrefix) else { return (false, nil) }
+        guard executablePath.hasPrefix("/System/Library/") else { return (false, nil) }
 
         var secCode: SecCode?
         let attributes = [kSecGuestAttributePid as String: NSNumber(value: pid)] as CFDictionary
@@ -126,9 +123,44 @@ enum AccessibilityInspector {
         return (true, identifier)
     }
 
+    /// Returns the window number of the Privacy & Security page while System Settings is showing it.
+    ///
+    /// Measured on macOS 15.7.4 (2026-12-22): each visit to a page creates a window owned by that
+    /// page's own process, and windows of earlier pages can linger. The newest one is visible.
+    private static func visiblePrivacyPage(in windows: [[String: Any]]) -> Int? {
+        let settingsApp = "/System/Applications/System Settings.app/"
+        let extensions = "/System/Library/ExtensionKit/Extensions/"
+        var pathCache: [pid_t: String] = [:]
+        var settingsOnScreen = false
+        var pages: [(number: Int, width: Double, path: String)] = []
+
+        for win in windows {
+            guard let pid = win[kCGWindowOwnerPID as String] as? pid_t,
+                  let number = win[kCGWindowNumber as String] as? Int,
+                  let bounds = win[kCGWindowBounds as String] as? [String: Any],
+                  let width = bounds["Width"] as? Double, width > 80,
+                  let height = bounds["Height"] as? Double, height > 40
+            else { continue }
+            let path = pathCache[pid]
+                ?? NSRunningApplication(processIdentifier: pid)?.executableURL?.path ?? ""
+            pathCache[pid] = path
+            if path.contains(".appex/"), path.hasPrefix(extensions) || path.hasPrefix(settingsApp) {
+                pages.append((number, width, path))
+            } else if path.hasPrefix(settingsApp), win[kCGWindowIsOnscreen as String] as? Bool == true {
+                settingsOnScreen = true
+            }
+        }
+
+        pages.sort { $0.number > $1.number }
+        guard settingsOnScreen,
+              let privacy = pages.first(where: { $0.path.hasPrefix(extensions + "SecurityPrivacyExtension.appex/") }),
+              pages.first(where: { $0.width == privacy.width })?.number == privacy.number
+        else { return nil }
+        return privacy.number
+    }
+
     static func inspect() -> PromptInspectionPayload {
-        let options: CGWindowListOption = [.optionOnScreenOnly]
-        guard let windowList = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
+        guard let windowList = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] else {
             return PromptInspectionPayload(
                 source: "t3nokvm-macos-helper",
                 available: false,
@@ -142,7 +174,12 @@ enum AccessibilityInspector {
         var buttonCache: [pid_t: [PromptButtonInfo]] = [:]
         var verificationCache: [pid_t: (verified: Bool, identifier: String?)] = [:]
 
+        let privacyPage = visiblePrivacyPage(in: windowList)
+
         for win in windowList {
+            guard win[kCGWindowIsOnscreen as String] as? Bool == true
+                || (privacyPage != nil && win[kCGWindowNumber as String] as? Int == privacyPage)
+            else { continue }
             let owner = win[kCGWindowOwnerName as String] as? String ?? ""
             let title = win[kCGWindowName as String] as? String ?? ""
             let layer = win[kCGWindowLayer as String] as? Int ?? 0

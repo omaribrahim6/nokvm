@@ -64,23 +64,67 @@ const PROTECTED_OWNERS: Record<string, DetectedPrompt["kind"]> = {
   "Keychain Circle Notification": "keychain",
 };
 
-/**
- * Lists on-screen windows larger than 80x40. Window titles are present only when the caller has
- * Screen Recording permission, so `windowTitle` is null when macOS withholds it.
- */
+/** Lists windows larger than 80x40, including the off-screen ones that host System Settings pages. */
 const LIST_WINDOWS_JXA = `
 ObjC.import("CoreGraphics");
-const list = $.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly, $.kCGNullWindowID);
+ObjC.import("AppKit");
+const list = $.CGWindowListCopyWindowInfo($.kCGWindowListOptionAll, $.kCGNullWindowID);
 const windows = ObjC.deepUnwrap(ObjC.castRefToObject(list));
 if (!Array.isArray(windows)) throw new Error("No window list: is a user logged in at the screen?");
-JSON.stringify(windows.map((w) => ({
+const paths = {};
+const pathOf = (pid) => {
+  if (!(pid in paths)) {
+    const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid);
+    paths[pid] = app.isNil() || app.executableURL.isNil() ? "" : ObjC.unwrap(app.executableURL.path);
+  }
+  return paths[pid];
+};
+JSON.stringify(windows.filter((w) => w.kCGWindowBounds.Width > 80 && w.kCGWindowBounds.Height > 40).map((w) => ({
+  number: w.kCGWindowNumber,
+  onScreen: Boolean(w.kCGWindowIsOnscreen),
   ownerName: String(w.kCGWindowOwnerName || ""),
-  windowTitle: w.kCGWindowName === undefined ? null : String(w.kCGWindowName),
+  ownerPath: pathOf(w.kCGWindowOwnerPID),
+  windowTitle: String(w.kCGWindowName || ""),
   pid: w.kCGWindowOwnerPID,
   layer: w.kCGWindowLayer,
   bounds: { x: w.kCGWindowBounds.X, y: w.kCGWindowBounds.Y, width: w.kCGWindowBounds.Width, height: w.kCGWindowBounds.Height },
-})).filter((w) => w.bounds.width > 80 && w.bounds.height > 40));
+})));
 `;
+
+export interface ListedWindow {
+  number: number;
+  onScreen: boolean;
+  ownerName: string;
+  ownerPath: string;
+  windowTitle: string;
+  pid: number;
+  layer: number;
+  bounds: { x: number; y: number; width: number; height: number };
+}
+
+const SETTINGS_APP_PATH = "/System/Applications/System Settings.app/";
+const SYSTEM_EXTENSIONS_PATH = "/System/Library/ExtensionKit/Extensions/";
+const PRIVACY_PAGE_PATH = `${SYSTEM_EXTENSIONS_PATH}SecurityPrivacyExtension.appex/`;
+
+/**
+ * Returns the window of the Privacy & Security page while System Settings is showing it.
+ *
+ * Measured on macOS 15.7.4 (2026-12-22): each visit to a page creates a window owned by that page's
+ * own process, and windows of earlier pages can linger. The newest page window is the visible one.
+ */
+export function findVisiblePrivacyPage(windows: ListedWindow[]): ListedWindow | null {
+  if (!windows.some((w) => w.onScreen && w.ownerPath.startsWith(SETTINGS_APP_PATH))) return null;
+  const newestFirst = [...windows].sort((a, b) => b.number - a.number);
+  const privacy = newestFirst.find((w) => w.ownerPath.startsWith(PRIVACY_PAGE_PATH));
+  if (!privacy) return null;
+  const newestPage = newestFirst.find(
+    (w) =>
+      w.bounds.width === privacy.bounds.width &&
+      w.ownerPath.includes(".appex/") &&
+      (w.ownerPath.startsWith(SYSTEM_EXTENSIONS_PATH) || w.ownerPath.startsWith(SETTINGS_APP_PATH)),
+  );
+  return newestPage === privacy ? privacy : null;
+}
 
 export async function inspectActivePrompts(
   exec: TargetExecutor,
@@ -154,23 +198,13 @@ export async function inspectActivePrompts(
   }
 
   const prompts: DetectedPrompt[] = [];
-  for (const item of raw as Array<{
-    ownerName: string;
-    windowTitle: string | null;
-    pid: number;
-    layer: number;
-    bounds: { x: number; y: number; width: number; height: number };
-  }>) {
-    let kind: DetectedPrompt["kind"] | null = PROTECTED_OWNERS[item.ownerName] ?? null;
-    if (
-      !kind &&
-      (item.ownerName === "System Settings" || item.ownerName === "System Preferences") &&
-      (item.windowTitle === null ||
-        /Privacy|Security|Accessibility|Screen|Disk|Extensions/i.test(item.windowTitle))
-    ) {
-      kind = "system-settings-privacy";
-    }
-    if (kind === "security-agent" && /keychain/i.test(item.windowTitle ?? "")) {
+  const windows = raw as ListedWindow[];
+  const privacyPage = findVisiblePrivacyPage(windows);
+  for (const item of windows) {
+    let kind: DetectedPrompt["kind"] | null = null;
+    if (item === privacyPage) kind = "system-settings-privacy";
+    else if (item.onScreen) kind = PROTECTED_OWNERS[item.ownerName] ?? null;
+    if (kind === "security-agent" && /keychain/i.test(item.windowTitle)) {
       kind = "keychain";
     }
     // Ignore background loginwindow wallpaper layers (layer < 0)
@@ -181,7 +215,7 @@ export async function inspectActivePrompts(
       prompts.push({
         kind,
         ownerName: item.ownerName,
-        windowTitle: item.windowTitle ?? "",
+        windowTitle: item.windowTitle,
         pid: item.pid,
         bounds: item.bounds,
         buttons: [],
