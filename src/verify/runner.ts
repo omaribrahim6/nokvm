@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { getFileVaultStatus } from "../macos/filevault.js";
 import { inspectMacHealth, recoverMacServices } from "../macos/health.js";
 import { getKeychainStatus, unlockKeychain } from "../macos/keychain.js";
-import { inspectActivePrompts } from "../macos/prompts.js";
+import { inspectPromptPositions } from "../macos/prompts.js";
 import {
   captureScreenshot,
   manageVirtualDisplay,
@@ -244,7 +244,7 @@ export async function runMacVerificationSuite(
 
       try {
         await showProbePrompt(exec);
-        const inspected = await inspectActivePrompts(exec);
+        const inspected = await inspectPromptPositions(exec);
         const saPrompt = inspected.prompts.find((p) => p.kind === "security-agent");
         const beforeCap = await captureScreenshot(exec, false);
         const beforePng = Buffer.from(beforeCap.pngBase64, "base64");
@@ -279,7 +279,7 @@ export async function runMacVerificationSuite(
         }
         await new Promise((r) => setTimeout(r, 900));
 
-        const afterInspected = await inspectActivePrompts(exec);
+        const afterInspected = await inspectPromptPositions(exec);
         const stillOpen = afterInspected.prompts.some((p) => p.kind === "security-agent");
         const afterCap = await captureScreenshot(exec, false);
         const diff = pngByteDiffRatio(beforePng, Buffer.from(afterCap.pngBase64, "base64"));

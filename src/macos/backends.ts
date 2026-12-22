@@ -1,8 +1,16 @@
 import type { BackendType } from "../config/schema.js";
-import { DEFAULT_DRAG_MS, MAX_DRAG_MS, MAX_SCROLL_DELTA } from "../rfb/client.js";
-import { downscaleRgba, encodeRgbaToPngAsync } from "../rfb/png.js";
+import { DEFAULT_DRAG_MS, MAX_DRAG_MS, MAX_SCROLL_DELTA, type RfbClient } from "../rfb/client.js";
+import {
+  composeLogicalDesktop,
+  logicalDesktopSize,
+  toFramebufferPoint,
+  type Rect,
+  type RemoteDisplay,
+} from "../rfb/displays.js";
+import { encodeRgbaToPngAsync } from "../rfb/png.js";
 import { resolveSecret } from "../security/secrets.js";
 import { shellQuote, type TargetExecutor } from "../transport/target.js";
+import { getDesktopOrigin } from "./desktop.js";
 import {
   inspectMacHealth,
   isScreenLocked,
@@ -24,7 +32,10 @@ export interface CaptureResult {
   framebufferHeight?: number;
   logicalWidth?: number;
   logicalHeight?: number;
+  /** Framebuffer pixels per point on the main screen. */
   scaleFactor?: number;
+  /** Every screen's position in points, when there is more than one. */
+  displays?: Array<Rect & { scaleFactor: number }>;
   pngBase64: string;
   byteLength: number;
   desktopName?: string;
@@ -61,27 +72,43 @@ export async function getLogicalDisplaySize(
   return null;
 }
 
+/** The Mac's screens. Servers that do not describe them are treated as having one. */
+async function displaysOrMain(
+  exec: TargetExecutor,
+  displays: RemoteDisplay[],
+  framebuffer: { width: number; height: number },
+): Promise<RemoteDisplay[]> {
+  if (displays.length > 0) return displays;
+  const logical = await getLogicalDisplaySize(exec).catch(() => null);
+  if (!logical) return [];
+  return [
+    {
+      logical: { x: 0, y: 0, ...logical },
+      framebuffer: { x: 0, y: 0, width: framebuffer.width, height: framebuffer.height },
+    },
+  ];
+}
+
 async function resolveRfbCoords(
   exec: TargetExecutor,
-  rfbWidth: number,
-  rfbHeight: number,
+  client: RfbClient,
   x: number,
   y: number,
   coordinateSpace: CoordinateSpace,
 ): Promise<{ x: number; y: number }> {
-  if (coordinateSpace === "framebuffer") {
-    return { x, y };
-  }
-  const logical = await getLogicalDisplaySize(exec);
-  if (!logical || logical.width <= 0 || logical.height <= 0) {
-    return { x, y };
-  }
-  const sx = rfbWidth / logical.width;
-  const sy = rfbHeight / logical.height;
-  return {
-    x: Math.round(x * sx),
-    y: Math.round(y * sy),
-  };
+  if (coordinateSpace === "framebuffer") return { x, y };
+  const displays = await displaysOrMain(exec, await client.currentDisplays(), client);
+  return displays.length > 0 ? toFramebufferPoint(displays, x, y) : { x, y };
+}
+
+/** Rounded global macOS coordinates for the helpers, which measure from the main screen's corner. */
+async function toQuartzPoint(
+  exec: TargetExecutor,
+  x: number,
+  y: number,
+): Promise<{ x: number; y: number }> {
+  const origin = await getDesktopOrigin(exec);
+  return { x: Math.round(x + origin.x), y: Math.round(y + origin.y) };
 }
 
 export interface InputResult {
@@ -149,11 +176,8 @@ export async function captureScreenshot(
   preferScreenCaptureKit = false,
   downscaleToLogical = false,
 ): Promise<CaptureResult> {
-  const logical = await getLogicalDisplaySize(exec).catch(() => null);
-  const scaleFactorFor = (pixelWidth: number) =>
-    logical && logical.width > 0 ? Number((pixelWidth / logical.width).toFixed(2)) : undefined;
-
   if (preferScreenCaptureKit) {
+    const logical = await getLogicalDisplaySize(exec).catch(() => null);
     const helperPath = exec.target.macosHelperPath ?? "/usr/local/bin/t3nokvm-macos";
     const res = await exec.execShell(
       `if [ -x ${shellQuote(helperPath)} ]; then ${shellQuote(helperPath)} screenshot --base64; fi`,
@@ -175,7 +199,7 @@ export async function captureScreenshot(
         framebufferHeight: parsed.height,
         logicalWidth: logical?.width,
         logicalHeight: logical?.height,
-        scaleFactor: scaleFactorFor(parsed.width),
+        scaleFactor: logical ? roundScale(parsed.width / logical.width) : undefined,
         pngBase64: parsed.pngBase64,
         byteLength: buf.length,
       };
@@ -183,72 +207,42 @@ export async function captureScreenshot(
   }
 
   return exec.withRfb(async (client) => {
-    const canCaptureRaw =
-      downscaleToLogical &&
-      logical !== null &&
-      logical.width < client.width &&
-      logical.height < client.height &&
-      typeof client.captureRawFrame === "function";
-
-    if (canCaptureRaw) {
-      const raw = await client.captureRawFrame(15000);
-      const shrink = logical.width < raw.width && logical.height < raw.height;
-      const png = shrink
-        ? await encodeRgbaToPngAsync(
-            downscaleRgba(raw.rgba, raw.width, raw.height, logical.width, logical.height),
-            logical.width,
-            logical.height,
-            { opaque: true },
-          )
-        : await encodeRgbaToPngAsync(raw.rgba, raw.width, raw.height, { opaque: true });
-      return {
-        backendUsed: "rfb",
-        width: shrink ? logical.width : raw.width,
-        height: shrink ? logical.height : raw.height,
-        imageCoordinateSpace: shrink ? "logical" : "framebuffer",
-        framebufferWidth: raw.width,
-        framebufferHeight: raw.height,
-        logicalWidth: logical.width,
-        logicalHeight: logical.height,
-        scaleFactor: scaleFactorFor(raw.width),
-        pngBase64: png.toString("base64"),
-        byteLength: png.length,
-        desktopName: raw.desktopName,
-      };
-    }
-
-    const frame =
-      typeof client.captureFrameAsync === "function"
-        ? await client.captureFrameAsync(15000)
-        : await client.captureFrame(15000);
+    const frame = await client.captureRawFrame(15000);
+    const displays = await displaysOrMain(exec, frame.displays, frame);
     const shrink =
       downscaleToLogical &&
-      logical !== null &&
-      logical.width < frame.width &&
-      logical.height < frame.height;
-    const png = shrink
-      ? await encodeRgbaToPngAsync(
-          downscaleRgba(frame.rgba, frame.width, frame.height, logical.width, logical.height),
-          logical.width,
-          logical.height,
-          { opaque: true },
-        )
-      : frame.png;
+      displays.length > 0 &&
+      displays.every(
+        ({ logical, framebuffer }) =>
+          logical.width <= framebuffer.width && logical.height <= framebuffer.height,
+      );
+    const image = shrink ? composeLogicalDesktop(frame.rgba, frame.width, displays) : frame;
+    const png = await encodeRgbaToPngAsync(image.rgba, image.width, image.height, { opaque: true });
+    const logical = displays.length > 0 ? logicalDesktopSize(displays) : undefined;
+    const screens = displays.map((d) => ({
+      ...d.logical,
+      scaleFactor: roundScale(d.framebuffer.width / d.logical.width),
+    }));
     return {
       backendUsed: "rfb",
-      width: shrink ? logical.width : frame.width,
-      height: shrink ? logical.height : frame.height,
+      width: image.width,
+      height: image.height,
       imageCoordinateSpace: shrink ? "logical" : "framebuffer",
       framebufferWidth: frame.width,
       framebufferHeight: frame.height,
       logicalWidth: logical?.width,
       logicalHeight: logical?.height,
-      scaleFactor: scaleFactorFor(frame.width),
+      scaleFactor: screens[0]?.scaleFactor,
+      displays: screens.length > 1 ? screens : undefined,
       pngBase64: png.toString("base64"),
       byteLength: png.length,
       desktopName: frame.desktopName,
     };
   });
+}
+
+function roundScale(scale: number): number {
+  return Number(scale.toFixed(2));
 }
 
 export async function performClick(
@@ -278,7 +272,7 @@ export async function performClick(
     let targetX = opts.x;
     let targetY = opts.y;
     await exec.withRfb(async (client) => {
-      const mapped = await resolveRfbCoords(exec, client.width, client.height, opts.x, opts.y, coordSpace);
+      const mapped = await resolveRfbCoords(exec, client, opts.x, opts.y, coordSpace);
       targetX = mapped.x;
       targetY = mapped.y;
       await client.click(targetX, targetY, button, clickCount);
@@ -292,8 +286,9 @@ export async function performClick(
 
   if (backend === "driverkit") {
     const vhidPath = exec.target.vhidHelperPath ?? "/usr/local/bin/t3nokvm-vhid";
+    const point = await toQuartzPoint(exec, opts.x, opts.y);
     const res = await exec.execShell(
-      `sudo -n ${shellQuote(vhidPath)} click --x ${Math.round(opts.x)} --y ${Math.round(opts.y)} --button ${button} --count ${clickCount}`,
+      `sudo -n ${shellQuote(vhidPath)} click --x ${point.x} --y ${point.y} --button ${button} --count ${clickCount}`,
       { timeoutMs: 10000 },
     );
     if (res.exitCode !== 0) {
@@ -307,8 +302,9 @@ export async function performClick(
   }
 
   const helperPath = exec.target.macosHelperPath ?? "/usr/local/bin/t3nokvm-macos";
+  const point = await toQuartzPoint(exec, opts.x, opts.y);
   const res = await exec.execShell(
-    `${shellQuote(helperPath)} click --x ${Math.round(opts.x)} --y ${Math.round(opts.y)} --button ${button} --count ${clickCount}`,
+    `${shellQuote(helperPath)} click --x ${point.x} --y ${point.y} --button ${button} --count ${clickCount}`,
     { timeoutMs: 10000 },
   );
   if (res.exitCode !== 0) {
@@ -344,7 +340,7 @@ export async function performDrag(
   const coordSpace = opts.coordinateSpace ?? "logical";
   await exec.withRfb(async (client) => {
     const map = (x: number, y: number) =>
-      resolveRfbCoords(exec, client.width, client.height, x, y, coordSpace);
+      resolveRfbCoords(exec, client, x, y, coordSpace);
     await client.drag(await map(opts.fromX, opts.fromY), await map(opts.toX, opts.toY), durationMs);
   });
   return {
@@ -376,7 +372,7 @@ export async function performMove(
     let targetX = opts.x;
     let targetY = opts.y;
     await exec.withRfb(async (client) => {
-      const mapped = await resolveRfbCoords(exec, client.width, client.height, opts.x, opts.y, coordSpace);
+      const mapped = await resolveRfbCoords(exec, client, opts.x, opts.y, coordSpace);
       targetX = mapped.x;
       targetY = mapped.y;
       await client.move(targetX, targetY);
@@ -389,8 +385,9 @@ export async function performMove(
   }
   if (backend === "driverkit") {
     const vhidPath = exec.target.vhidHelperPath ?? "/usr/local/bin/t3nokvm-vhid";
+    const point = await toQuartzPoint(exec, opts.x, opts.y);
     const res = await exec.execShell(
-      `sudo -n ${shellQuote(vhidPath)} move --x ${Math.round(opts.x)} --y ${Math.round(opts.y)}`,
+      `sudo -n ${shellQuote(vhidPath)} move --x ${point.x} --y ${point.y}`,
       { timeoutMs: 10000 },
     );
     if (res.exitCode !== 0) {
@@ -403,8 +400,9 @@ export async function performMove(
     };
   }
   const helperPath = exec.target.macosHelperPath ?? "/usr/local/bin/t3nokvm-macos";
+  const point = await toQuartzPoint(exec, opts.x, opts.y);
   const res = await exec.execShell(
-    `${shellQuote(helperPath)} move --x ${Math.round(opts.x)} --y ${Math.round(opts.y)}`,
+    `${shellQuote(helperPath)} move --x ${point.x} --y ${point.y}`,
     { timeoutMs: 10000 },
   );
   if (res.exitCode !== 0) {
@@ -439,7 +437,7 @@ export async function performScroll(
   const coordSpace = opts.coordinateSpace ?? "logical";
   if (backend === "rfb") {
     await exec.withRfb(async (client) => {
-      const mapped = await resolveRfbCoords(exec, client.width, client.height, opts.x, opts.y, coordSpace);
+      const mapped = await resolveRfbCoords(exec, client, opts.x, opts.y, coordSpace);
       await client.scroll(mapped.x, mapped.y, deltaY);
     });
     return {
@@ -454,8 +452,9 @@ export async function performScroll(
     );
   }
   const helperPath = exec.target.macosHelperPath ?? "/usr/local/bin/t3nokvm-macos";
+  const point = await toQuartzPoint(exec, opts.x, opts.y);
   const res = await exec.execShell(
-    `${shellQuote(helperPath)} scroll --x ${Math.round(opts.x)} --y ${Math.round(opts.y)} --dy ${Math.round(deltaY)}`,
+    `${shellQuote(helperPath)} scroll --x ${point.x} --y ${point.y} --dy ${Math.round(deltaY)}`,
     { timeoutMs: 10000 },
   );
   if (res.exitCode !== 0) {

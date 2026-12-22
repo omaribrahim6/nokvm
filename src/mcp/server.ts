@@ -43,7 +43,7 @@ import {
   inspectMacPowerCapabilities,
 } from "../macos/power.js";
 import {
-  inspectActivePrompts,
+  inspectPromptPositions,
   type FocusInspectionResult,
   type PromptInspectionResult,
 } from "../macos/prompts.js";
@@ -75,7 +75,7 @@ const CoordinateSpaceArg = z
   .enum(["logical", "framebuffer"])
   .optional()
   .describe(
-    "Coordinate system: 'logical' (1x Quartz/AX points, the pixels of a default mac_screenshot, auto-scaled for Retina RFB) or 'framebuffer' (raw Retina pixels, as in mac_screenshot with fullResolution: true)",
+    "Coordinate system: 'logical' (points measured from the top-left corner of the whole desktop, which are the pixels of a default mac_screenshot; covers every monitor) or 'framebuffer' (raw Retina pixels, as in mac_screenshot with fullResolution: true)",
   );
 
 function isPathInside(parent: string, candidate: string): boolean {
@@ -304,7 +304,7 @@ export function createNoKvmMcpServer(options: CreateServerOptions = {}): McpServ
         inspectMacHealth(exec),
         getKeychainStatus(exec).catch((e) => ({ error: String(e) })),
         getFileVaultStatus(exec).catch((e) => ({ error: String(e) })),
-        inspectActivePrompts(exec).catch((e) => ({ error: String(e) })),
+        inspectPromptPositions(exec).catch((e) => ({ error: String(e) })),
       ]);
 
       return {
@@ -359,7 +359,7 @@ export function createNoKvmMcpServer(options: CreateServerOptions = {}): McpServ
       });
       const [capture, prompts] = await Promise.all([
         captureScreenshot(exec, Boolean(preferScreenCaptureKit), !fullResolution),
-        inspectActivePrompts(exec).catch(() => null),
+        inspectPromptPositions(exec).catch(() => null),
       ]);
 
       return {
@@ -382,6 +382,7 @@ export function createNoKvmMcpServer(options: CreateServerOptions = {}): McpServ
                 logicalWidth: capture.logicalWidth,
                 logicalHeight: capture.logicalHeight,
                 scaleFactor: capture.scaleFactor,
+                displays: capture.displays,
                 desktopName: capture.desktopName,
                 prompts,
               },
@@ -403,7 +404,7 @@ export function createNoKvmMcpServer(options: CreateServerOptions = {}): McpServ
     },
     async ({ target }) => {
       const { exec } = guard("observe", "mac_inspect_prompts", target);
-      const result = await inspectActivePrompts(exec);
+      const result = await inspectPromptPositions(exec);
       return {
         content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
       };

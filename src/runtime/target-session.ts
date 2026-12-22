@@ -292,12 +292,7 @@ export class TargetSession extends EventEmitter {
       this.assertAttemptActive(generation);
 
       // Fetch initial full frame immediately so viewers see screen right away
-      await client.requestUpdate(false);
-      const initialUpdate = await client.readNextUpdate(15000);
-      if (initialUpdate.resized) {
-        await client.requestUpdate(false);
-        await client.readNextUpdate(15000);
-      }
+      await client.refresh();
       this.assertAttemptActive(generation);
       const initialEncoded = await client.encodeFrameToPngAsync();
       this.assertAttemptActive(generation);
@@ -396,8 +391,7 @@ export class TargetSession extends EventEmitter {
           const update = await client.waitForUpdate({ idleProbeMs: this.idleProbeMs });
           if (this.streamingClient !== client || this.closed || this.isKilledNow()) break;
           if (update.resized) {
-            await client.requestUpdate(false);
-            await client.readNextUpdate(15_000);
+            await client.refresh();
             if (this.streamingClient !== client || this.closed || this.isKilledNow()) break;
             this.fbRevision += 1;
             this.clearPendingDirty();

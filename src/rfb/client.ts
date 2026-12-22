@@ -3,6 +3,7 @@ import { endianness } from "node:os";
 import { createInflate, type Inflate } from "node:zlib";
 import { computeAppleARDAuth } from "./auth-apple-dh.js";
 import { computeVncDesResponse } from "./auth-vnc-des.js";
+import { parseDisplayInfo, subtractRect, type RemoteDisplay } from "./displays.js";
 import { charToKeysym, parseShortcut } from "./keysyms.js";
 import {
   encodeRgbaRectToPngAsync,
@@ -39,6 +40,8 @@ export interface DirtyRect {
 export interface RfbRawFrame {
   width: number;
   height: number;
+  /** The Mac's screens, or empty when the server does not describe them. */
+  displays: RemoteDisplay[];
   rgba: Buffer;
   desktopName: string;
   securityTypeUsed: number;
@@ -56,6 +59,8 @@ export interface RfbUpdateEvent {
   rectCount: number;
   /** Regions whose pixels actually changed. Apple's server often resends identical pixels. */
   dirtyRects: DirtyRect[];
+  /** Every area the server sent, including unchanged ones. */
+  receivedRects: DirtyRect[];
 }
 
 const SEC_NONE = 1;
@@ -66,6 +71,11 @@ const ENC_RAW = 0;
 const ENC_COPYRECT = 1;
 const ENC_ZLIB = 6;
 const ENC_DESKTOP_SIZE = -223;
+/** Apple's screen layout messages. Current macOS answers with version 2 when both are offered. */
+const ENC_APPLE_DISPLAY_INFO = 1101;
+const ENC_APPLE_DISPLAY_INFO_2 = 1105;
+/** macOS sends its screen layout about 0.1 seconds after login, without being asked. */
+const DISPLAY_INFO_WAIT_MS = 1500;
 
 const MIN_APPLE_DH_KEY_LENGTH = 128;
 const MAX_APPLE_DH_KEY_LENGTH = 512;
@@ -249,6 +259,10 @@ export class BufferedSocketReader {
     }
   }
 
+  hasBufferedData(): boolean {
+    return this.totalBytes > 0;
+  }
+
   readExact(n: number, timeoutMs = 15000): Promise<Buffer> {
     if (!Number.isInteger(n) || n < 0) {
       return Promise.reject(new Error(`Invalid RFB read size: ${n}`));
@@ -287,6 +301,8 @@ export class RfbClient {
   public desktopName = "";
   public serverVersion = "";
   public securityTypeUsed = 0;
+  /** The Mac's screens, or empty when the server does not describe them. */
+  private displays: RemoteDisplay[] = [];
   private framebuffer: Buffer = Buffer.alloc(0);
   /** The framebuffer viewed as one signed 32-bit integer per pixel. */
   private fb32 = new Int32Array(0);
@@ -449,8 +465,15 @@ export class RfbClient {
     setPixelFormat[16] = 16; // blue-shift
     await this.writeAll(setPixelFormat);
 
-    // 8. SetEncodings: Zlib, Raw, CopyRect, DesktopSize
-    const encodings = [ENC_ZLIB, ENC_RAW, ENC_COPYRECT, ENC_DESKTOP_SIZE];
+    // 8. SetEncodings: Zlib, Raw, CopyRect, DesktopSize, Apple display info
+    const encodings = [
+      ENC_ZLIB,
+      ENC_RAW,
+      ENC_COPYRECT,
+      ENC_DESKTOP_SIZE,
+      ENC_APPLE_DISPLAY_INFO,
+      ENC_APPLE_DISPLAY_INFO_2,
+    ];
     const setEnc = Buffer.alloc(4 + encodings.length * 4, 0);
     setEnc[0] = 2; // SetEncodings
     setEnc.writeUInt16BE(encodings.length, 2);
@@ -458,6 +481,90 @@ export class RfbClient {
       setEnc.writeInt32BE(enc, 4 + idx * 4);
     });
     await this.writeAll(setEnc);
+    if (this.serverVersion.startsWith("RFB 003.889")) await this.readInitialDisplays();
+  }
+
+  private async readInitialDisplays(): Promise<void> {
+    const reader = this.requireReader();
+    const remainingMs = startDeadline(DISPLAY_INFO_WAIT_MS);
+    while (this.displays.length === 0) {
+      let first: Buffer;
+      try {
+        first = await reader.readExact(1, remainingMs());
+      } catch (err) {
+        if (err instanceof RfbReadTimeoutError) return;
+        throw err;
+      }
+      await this.readMessageBody(reader, first[0]!, startDeadline(5000));
+    }
+  }
+
+  /**
+   * Handles messages that already arrived. macOS announces monitor changes without being asked, and
+   * an unread update could be mistaken for the answer to the next request.
+   */
+  private async drain(): Promise<void> {
+    const reader = this.requireReader();
+    while (reader.hasBufferedData()) {
+      const first = await reader.readExact(1);
+      await this.readMessageBody(reader, first[0]!, startDeadline(5000));
+    }
+  }
+
+  /** The Mac's current screens. Not for use while another reader, such as a stream, is running. */
+  async currentDisplays(): Promise<RemoteDisplay[]> {
+    await this.drain();
+    return this.displays;
+  }
+
+  /** Requests a full frame and waits until every screen has arrived. */
+  async refresh(timeoutMs = 15000): Promise<void> {
+    await this.drain();
+    const remainingMs = startDeadline(timeoutMs);
+    while (!(await this.fetchScreens(remainingMs))) {
+      // The screens changed while they were being sent, so fetch the new ones.
+    }
+  }
+
+  /** Returns false when the layout changed before the picture was complete. */
+  private async fetchScreens(remainingMs: () => number): Promise<boolean> {
+    if (this.displays.length === 0) {
+      await this.requestUpdate(false);
+      return !(await this.readNextUpdate(remainingMs())).resized;
+    }
+    // macOS sends each screen separately, and small strips of a neighbouring screen before it.
+    for (const { framebuffer } of this.displays) {
+      await this.requestUpdate(false, framebuffer);
+      let missing: DirtyRect[] = [framebuffer];
+      while (missing.length > 0) {
+        const update = await this.readNextUpdate(remainingMs());
+        if (update.resized) return false;
+        for (const rect of update.receivedRects) {
+          missing = missing.flatMap((area) => subtractRect(area, rect));
+        }
+      }
+    }
+    return true;
+  }
+
+  /** Requests one pixel. macOS ignores requests for areas that no screen covers. */
+  private async requestProbe(): Promise<void> {
+    const { x, y } = this.displays[0]?.framebuffer ?? { x: 0, y: 0 };
+    await this.requestUpdate(false, { x, y, width: 1, height: 1 });
+  }
+
+  /** Applies a new framebuffer size and layout; returns whether the picture must be refetched. */
+  private applyLayout(width: number, height: number, displays: RemoteDisplay[]): boolean {
+    validateFramebufferSize(width, height);
+    const resized = width !== this.width || height !== this.height;
+    const moved =
+      this.displays.length > 0 && JSON.stringify(displays) !== JSON.stringify(this.displays);
+    this.displays = displays;
+    if (!resized && !moved) return false;
+    this.width = width;
+    this.height = height;
+    this.allocateFramebuffer(width, height);
+    return true;
   }
 
   private selectSecurityType(offered: number[], options: RfbConnectOptions): number {
@@ -541,6 +648,7 @@ export class RfbClient {
     return {
       width: this.width,
       height: this.height,
+      displays: this.displays,
       rgba: rgbaCopy,
       png,
       desktopName: this.desktopName,
@@ -552,10 +660,12 @@ export class RfbClient {
     const width = this.width;
     const height = this.height;
     const rgbaCopy = Buffer.from(this.framebuffer);
+    const displays = this.displays;
     const png = await encodeRgbaToPngAsync(rgbaCopy, width, height, { opaque: true, ...options });
     return {
       width,
       height,
+      displays,
       rgba: rgbaCopy,
       png,
       desktopName: this.desktopName,
@@ -632,7 +742,7 @@ export class RfbClient {
         first = await reader.readExact(1, idleProbeMs);
       } catch (err) {
         if (!(err instanceof RfbReadTimeoutError)) throw err;
-        await this.requestUpdate(false, { x: 0, y: 0, width: 1, height: 1 });
+        await this.requestProbe();
         first = await reader.readExact(1, probeTimeoutMs);
       }
       const update = await this.readMessageBody(reader, first[0]!, startDeadline(timeoutMs));
@@ -642,12 +752,15 @@ export class RfbClient {
 
   /** Resolves once the server has read everything sent so far, by asking it for one pixel. */
   async roundTrip(timeoutMs: number): Promise<void> {
+    await this.drain();
     const reader = this.requireReader();
     const remainingMs = startDeadline(timeoutMs);
-    await this.requestUpdate(false, { x: 0, y: 0, width: 1, height: 1 });
+    await this.requestProbe();
     while (true) {
       const first = await reader.readExact(1, remainingMs());
-      if (await this.readMessageBody(reader, first[0]!, remainingMs)) return;
+      const update = await this.readMessageBody(reader, first[0]!, remainingMs);
+      if (update?.resized) await this.requestProbe();
+      else if (update) return;
     }
   }
 
@@ -662,7 +775,17 @@ export class RfbClient {
     this.unconfirmedInput = false;
   }
 
-  /** Consumes one server message; returns null for anything other than a FramebufferUpdate. */
+  /** Version 1 has each screen's size but not its position, so only the total size is used. */
+  private async readLegacyDisplayInfo(
+    reader: BufferedSocketReader,
+    remainingMs: () => number,
+  ): Promise<{ width: number; height: number; displays: RemoteDisplay[] }> {
+    const header = await reader.readExact(10, remainingMs());
+    await reader.readExact(header.readUInt16BE(8) * 28, remainingMs());
+    return { width: header.readUInt16BE(0), height: header.readUInt16BE(2), displays: [] };
+  }
+
+  /** Consumes one server message; returns null unless it changed the picture or answered a request. */
   private async readMessageBody(
     reader: BufferedSocketReader,
     msgType: number,
@@ -676,7 +799,9 @@ export class RfbClient {
         throw new Error(`RFB FramebufferUpdate rectangle count ${numRects} exceeds ${MAX_RECTS}.`);
       }
       let resized = false;
+      let layoutOnly = numRects > 0;
       let dirtyRects: DirtyRect[] = [];
+      const receivedRects: DirtyRect[] = [];
 
       for (let i = 0; i < numRects; i++) {
         const rectHdr = await reader.readExact(12, remainingMs());
@@ -686,10 +811,30 @@ export class RfbClient {
         const h = rectHdr.readUInt16BE(6);
         const encoding = rectHdr.readInt32BE(8);
 
+        if (encoding === ENC_APPLE_DISPLAY_INFO || encoding === ENC_APPLE_DISPLAY_INFO_2) {
+          const layout =
+            encoding === ENC_APPLE_DISPLAY_INFO_2
+              ? parseDisplayInfo(
+                  await reader.readExact(
+                    (await reader.readExact(2, remainingMs())).readUInt16BE(0),
+                    remainingMs(),
+                  ),
+                )
+              : await this.readLegacyDisplayInfo(reader, remainingMs);
+          if (this.applyLayout(layout.width, layout.height, layout.displays)) {
+            resized = true;
+            dirtyRects = [{ x: 0, y: 0, width: this.width, height: this.height }];
+          }
+          continue;
+        }
+        layoutOnly = false;
+        if (encoding !== ENC_DESKTOP_SIZE) receivedRects.push({ x, y, width: w, height: h });
+
         if (encoding === ENC_DESKTOP_SIZE) {
           validateFramebufferSize(w, h);
           this.width = w;
           this.height = h;
+          this.displays = [];
           this.allocateFramebuffer(w, h);
           resized = true;
           dirtyRects = [{ x: 0, y: 0, width: w, height: h }];
@@ -723,6 +868,7 @@ export class RfbClient {
         }
       }
 
+      if (layoutOnly && !resized) return null;
       return {
         width: this.width,
         height: this.height,
@@ -730,6 +876,7 @@ export class RfbClient {
         resized,
         rectCount: numRects,
         dirtyRects,
+        receivedRects,
       };
     } else if (msgType === 1) {
       // SetColourMapEntries
@@ -756,15 +903,11 @@ export class RfbClient {
   }
 
   async captureRawFrame(timeoutMs = 15000): Promise<RfbRawFrame> {
-    await this.requestUpdate(false);
-    const update = await this.readNextUpdate(timeoutMs);
-    if (update.resized) {
-      await this.requestUpdate(false);
-      await this.readNextUpdate(timeoutMs);
-    }
+    await this.refresh(timeoutMs);
     return {
       width: this.width,
       height: this.height,
+      displays: this.displays,
       rgba: Buffer.from(this.framebuffer),
       desktopName: this.desktopName,
       securityTypeUsed: this.securityTypeUsed,
@@ -772,17 +915,8 @@ export class RfbClient {
   }
 
   async captureFrame(timeoutMs = 15000): Promise<RfbFrame> {
-    await this.requestUpdate(false);
-    const update = await this.readNextUpdate(timeoutMs);
-    if (update.resized) {
-      await this.requestUpdate(false);
-      await this.readNextUpdate(timeoutMs);
-    }
+    await this.refresh(timeoutMs);
     return this.snapshotAsync();
-  }
-
-  async captureFrameAsync(timeoutMs = 15000): Promise<RfbFrame> {
-    return this.captureFrame(timeoutMs);
   }
 
   /**
