@@ -48,11 +48,11 @@ describe("captureScreenshot logical downscale", () => {
       }),
       withRfb: async <T>(fn: (client: unknown) => Promise<T>) =>
         fn({
-          captureFrame: async () => ({
+          captureRawFrame: async () => ({
             width: 4,
             height: 2,
+            displays: [],
             rgba,
-            png: encodeRgbaToPng(rgba, 4, 2),
             desktopName: "Mac",
           }),
         }),
@@ -98,7 +98,7 @@ describe("captureScreenshot logical downscale", () => {
     const png = Buffer.from(cap.pngBase64, "base64");
     expect(pngSize(png)).toEqual({ width: 4, height: 2 });
     const idatLength = png.readUInt32BE(33);
-    expect(inflateSync(png.subarray(41, 41 + idatLength)).length).toBe((4 * 4 + 1) * 2);
+    expect(inflateSync(png.subarray(41, 41 + idatLength)).length).toBe((4 * 3 + 1) * 2);
   });
 });
 

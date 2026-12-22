@@ -12,6 +12,9 @@ All notable changes to `t3nokvm` will be documented in this file.
 - Prompt and focus inspection run in parallel before each input action.
 
 ### Fixed
+- **More than one monitor**: with a second screen attached, clicks landed in the wrong place and screenshots squashed both screens into one. t3nokvm now reads the screen layout the Mac sends, so coordinates are exact on every screen, for any arrangement and any mix of Retina and normal monitors. A screenshot shows the whole desktop, and its pixels are still the coordinates `mac_click` expects. `mac_screenshot` lists the screens when there is more than one.
+- **Input with uneven monitors**: when no screen covered the top-left corner of the desktop, input was reported as not confirmed and an idle stream disconnected.
+- **Monitors plugged in or removed during a session** are picked up before the next action.
 - **Lock screen unlock**: `mac_unlock_session` and `t3nokvm unlock` reported success without checking. They now wait until the Mac is unlocked, fail if it stays locked, and warn when macOS will lock it again on disconnect.
 - **Admin commands work without passwordless sudo**: `recover --restore-state`, `recover --screensharing`, the planned FileVault restart and the power settings use the configured login password, sent over stdin and never cached. Before, they failed on most Macs.
 - **A frozen clipboard service no longer hangs the connection**: macOS opens the clipboard before it answers the first viewer, so a frozen `pboard` blocked every new Screen Sharing connection. t3nokvm now detects this in about 7 seconds and says to run `recover`. Connections that are already open keep working.

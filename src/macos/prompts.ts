@@ -1,5 +1,6 @@
 import type { ExecResult } from "../transport/ssh.js";
 import { shellQuote, type TargetExecutor } from "../transport/target.js";
+import { getDesktopOrigin } from "./desktop.js";
 
 export interface PromptButton {
   title: string;
@@ -230,6 +231,26 @@ export async function inspectActivePrompts(
     available: true,
     hasProtectedPrompt: prompts.length > 0,
     prompts,
+  };
+}
+
+/** Like `inspectActivePrompts`, with positions that can be passed to a click or found in a screenshot. */
+export async function inspectPromptPositions(exec: TargetExecutor): Promise<PromptInspectionResult> {
+  const result = await inspectActivePrompts(exec);
+  if (result.prompts.length === 0) return result;
+  const origin = await getDesktopOrigin(exec).catch(() => ({ x: 0, y: 0 }));
+  const shift = <T extends { x: number; y: number }>(rect: T): T => ({
+    ...rect,
+    x: rect.x - origin.x,
+    y: rect.y - origin.y,
+  });
+  return {
+    ...result,
+    prompts: result.prompts.map((p) => ({
+      ...p,
+      bounds: shift(p.bounds),
+      buttons: p.buttons.map(shift),
+    })),
   };
 }
 

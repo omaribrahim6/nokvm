@@ -3,7 +3,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { TargetConfigSchema } from "../src/config/schema.js";
-import { encodeRgbaToPng } from "../src/rfb/png.js";
 import type { TargetExecutor } from "../src/transport/target.js";
 import {
   formatReportMarkdown,
@@ -106,12 +105,13 @@ describe("formatReportMarkdown", () => {
 
 describe.skipIf(process.platform === "win32")("verification output permissions", () => {
   it("creates the output directory 0700 and artifacts 0600", async () => {
-    const png = encodeRgbaToPng(new Uint8Array(4).fill(255), 1, 1);
     const exec = {
       target: TargetConfigSchema.parse({ id: "mac", mode: "ssh", host: "10.0.0.7" }),
       execShell: async () => ({ stdout: "HOST=mac\nVER=15.7\nARCH=arm64\n", stderr: "", exitCode: 0 }),
       withRfb: async <T>(fn: (client: unknown) => Promise<T>) =>
-        fn({ captureFrame: async () => ({ width: 1, height: 1, png, desktopName: "Mac" }) }),
+        fn({
+          captureRawFrame: async () => ({ width: 1, height: 1, displays: [], rgba: Buffer.alloc(4), desktopName: "Mac" }),
+        }),
     } as unknown as TargetExecutor;
     const outputDir = join(makeTempDir(), "out");
     const { report, jsonPath } = await runMacVerificationSuite(exec, {
@@ -148,7 +148,6 @@ describe("writeArtifact", () => {
 describe("runMacVerificationSuite SecurityAgent scenario", () => {
   it("shows the probe in the desktop session and cleans it up even when a trial is blocked", async () => {
     const scripts: string[] = [];
-    const png = encodeRgbaToPng(new Uint8Array(4).fill(255), 1, 1);
     const exec = {
       target: TargetConfigSchema.parse({ id: "mac", mode: "ssh", host: "10.0.0.7" }),
       execShell: async (script: string) => {
@@ -170,7 +169,9 @@ describe("runMacVerificationSuite SecurityAgent scenario", () => {
         return { stdout: "", stderr: "", exitCode: 0 };
       },
       withRfb: async <T>(fn: (client: unknown) => Promise<T>) =>
-        fn({ captureFrame: async () => ({ width: 1, height: 1, png, desktopName: "Mac" }) }),
+        fn({
+          captureRawFrame: async () => ({ width: 1, height: 1, displays: [], rgba: Buffer.alloc(4), desktopName: "Mac" }),
+        }),
     } as unknown as TargetExecutor;
 
     const { report } = await runMacVerificationSuite(exec, {

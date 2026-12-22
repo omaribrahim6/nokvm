@@ -18,7 +18,7 @@ import {
 import { pullMacClipboard, pushMacClipboard } from "../macos/clipboard.js";
 import { inspectMacHealth, recoverMacServices } from "../macos/health.js";
 import { unlockKeychain } from "../macos/keychain.js";
-import { inspectActivePrompts } from "../macos/prompts.js";
+import { inspectPromptPositions } from "../macos/prompts.js";
 import { sendWakeOnLan } from "../power/wol.js";
 import { MAX_SCROLL_DELTA } from "../rfb/client.js";
 import { keyNameToKeysym } from "../rfb/keysyms.js";
@@ -732,7 +732,7 @@ export async function startWebUiServer(options: StartUiOptions = {}): Promise<{
         const session = sessionManager.getOrCreate(target);
         const [health, prompts] = await Promise.all([
           inspectMacHealth(exec).catch((e) => ({ error: String(e) })),
-          inspectActivePrompts(exec).catch(() => ({ hasProtectedPrompt: false, prompts: [] })),
+          inspectPromptPositions(exec).catch(() => ({ hasProtectedPrompt: false, prompts: [] })),
         ]);
         sendJson(res, 200, {
           target: target.id,
