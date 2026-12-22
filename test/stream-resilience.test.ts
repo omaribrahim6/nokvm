@@ -7,7 +7,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import { T3NoKVMConfigSchema, TargetConfigSchema } from "../src/config/schema.js";
 import { getAuditLogPath, saveConfig } from "../src/config/store.js";
 import { RfbClient } from "../src/rfb/client.js";
+import { charToKeysym } from "../src/rfb/keysyms.js";
 import { addDirtyRect, TargetSession, type StreamPatchPayload } from "../src/runtime/target-session.js";
+import { TargetExecutor } from "../src/transport/target.js";
 import { startWebUiServer } from "../src/ui/server.js";
 import {
   makePatternRgba,
@@ -344,6 +346,56 @@ describe("Web KVM input and status API", () => {
     await expect(startWebUiServer({ port: Number(new URL(ui.url).port) })).rejects.toThrow(
       /already in use.*--port/,
     );
+  });
+});
+
+describe("One-shot input", () => {
+  async function startInputServer() {
+    const pixels = makePatternRgba(16, 16);
+    const server = await startScriptedRfbServer(
+      16,
+      16,
+      rfbUpdateMsg([{ kind: "raw", x: 0, y: 0, w: 16, h: 16, pixels }]),
+    );
+    cleanups.push(server.close);
+    const executor = new TargetExecutor(
+      TargetConfigSchema.parse({
+        id: "mock",
+        mode: "local",
+        host: "127.0.0.1",
+        rfbHost: "127.0.0.1",
+        rfbPort: server.port,
+        rfbAllowInsecureAuth: true,
+      }),
+    );
+    return { server, executor };
+  }
+
+  it("does not hang up until the Mac has read the last event", async () => {
+    const { server, executor } = await startInputServer();
+    await executor.withRfb((client) => client.move(7, 9));
+    expect(server.inputs).toEqual([{ x: 7, y: 9, mask: 0 }]);
+  });
+
+  it("reports input the Mac never confirmed instead of claiming success", async () => {
+    const { server } = await startInputServer();
+    const client = new RfbClient();
+    cleanups.push(() => client.close());
+    await client.connect({ host: "127.0.0.1", port: server.port, allowInsecureAuth: true });
+    server.goSilent();
+    await client.move(7, 9);
+    await expect(client.confirmInput(100)).rejects.toThrow(/did not confirm/);
+  });
+
+  it("types emoji as the two UTF-16 halves macOS accepts", async () => {
+    const { server, executor } = await startInputServer();
+    await executor.withRfb((client) => client.typeText("👍"));
+    expect(server.inputs).toEqual([
+      { keysym: charToKeysym("\ud83d"), down: true },
+      { keysym: charToKeysym("\ud83d"), down: false },
+      { keysym: charToKeysym("\udc4d"), down: true },
+      { keysym: charToKeysym("\udc4d"), down: false },
+    ]);
   });
 });
 

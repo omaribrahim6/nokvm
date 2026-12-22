@@ -290,6 +290,7 @@ export class RfbClient {
   private heldKeysyms = new Set<number>();
   private lastPointerX = 0;
   private lastPointerY = 0;
+  private unconfirmedInput = false;
   private lastPointerMask = 0;
   private closed = false;
 
@@ -634,6 +635,26 @@ export class RfbClient {
     }
   }
 
+  /**
+   * Resolves once the server has read every input event sent so far. It handles messages in
+   * order, so its answer to a 1x1 update request means the events before the request arrived.
+   */
+  async confirmInput(timeoutMs = 5000): Promise<void> {
+    if (!this.unconfirmedInput) return;
+    const reader = this.requireReader();
+    const remainingMs = startDeadline(timeoutMs);
+    try {
+      await this.requestUpdate(false, { x: 0, y: 0, width: 1, height: 1 });
+      while (true) {
+        const first = await reader.readExact(1, remainingMs());
+        if (await this.readMessageBody(reader, first[0]!, remainingMs)) break;
+      }
+    } catch (err) {
+      throw new Error("Input was sent, but the Mac did not confirm receiving it.", { cause: err });
+    }
+    this.unconfirmedInput = false;
+  }
+
   /** Consumes one server message; returns null for anything other than a FramebufferUpdate. */
   private async readMessageBody(
     reader: BufferedSocketReader,
@@ -930,6 +951,7 @@ export class RfbClient {
     buf[1] = this.lastPointerMask;
     buf.writeUInt16BE(clampedX, 2);
     buf.writeUInt16BE(clampedY, 4);
+    this.unconfirmedInput = true;
     await this.writeAll(buf);
   }
 
@@ -984,6 +1006,7 @@ export class RfbClient {
     buf[1] = down ? 1 : 0;
     buf.writeUInt16BE(0, 2);
     buf.writeUInt32BE(ks, 4);
+    this.unconfirmedInput = true;
     await this.writeAll(buf);
   }
 
@@ -1031,16 +1054,16 @@ export class RfbClient {
     }
   }
 
-  async typeText(text: string, delayMs = 20): Promise<void> {
+  async typeText(text: string, delayMs = 5): Promise<void> {
     if (!Number.isFinite(delayMs) || delayMs < 0) {
       throw new Error("typeText delayMs must be a finite non-negative number.");
     }
-    const chars = [...text];
-    if (chars.length > MAX_TYPE_TEXT_CHARS) {
+    if (text.length > MAX_TYPE_TEXT_CHARS) {
       throw new Error(`typeText payload exceeds the ${MAX_TYPE_TEXT_CHARS} character limit.`);
     }
-    for (const ch of chars) {
-      const ks = charToKeysym(ch);
+    // screensharingd drops keysyms above U+FFFF but accepts the two UTF-16 halves of an emoji.
+    for (const codeUnit of text.split("")) {
+      const ks = charToKeysym(codeUnit);
       await this.sendKeyEvent(ks, true);
       await delay(delayMs);
       await this.sendKeyEvent(ks, false);
