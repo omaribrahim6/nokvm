@@ -15,7 +15,7 @@ You keep SIP and FileVault enabled, install zero third-party kernel drivers, and
 - **Clicks protected macOS prompts** (TCC, Keychain, `SecurityAgent`, Privacy & Security) over Apple Screen Sharing (RFB Type 30) where `CGEventPost` is blocked.
 - **Brokered unlocks:** agents call `mac_unlock_session` / `mac_keychain_unlock` and never see the password (Keychain, `0600` file, or 1Password).
 - **Streaming Web KVM** with pointer, drag, scroll, keyboard and clipboard, inside T3 Code's preview panel or on your phone.
-- **Immune to hung `pboard`:** RFB control is decoupled from the clipboard, and an optional watchdog restarts a frozen `pboard` in about 4 to 5 seconds.
+- **Survives a hung `pboard`:** open sessions keep working, new ones report it within seconds and point to `t3nokvm recover`, and an optional watchdog restarts a frozen `pboard` in about 4 to 5 seconds.
 - **Disconnect without re-locking**, plus a persistent 4K HiDPI headless display (no HDMI dummy plug).
 - **FileVault, power and wake:** `fdesetup authrestart`, pre-boot SSH unlock on macOS 26+, Wake-on-LAN, and optional smart-plug power cycling.
 - **Auto-reconnect** with exponential backoff after Wi-Fi or SSH drops, plus optional Wi-Fi self-heal.
@@ -57,7 +57,9 @@ On **current Apple Silicon Macs (macOS 26 Tahoe and macOS 27 Golden Gate)**, App
 2. **Pre-OS screens (Recovery Mode / USB ISO flashing):** Software cannot render macOS Recovery (`1TR`) or emulate a USB installer drive. For firmware revive/restore, Apple Silicon uses a plain USB-C cable from a second Mac via Apple Configurator (`cfgutil`).
 3. **One-time 5-second setup:** You flip **Remote Login** and **Screen Sharing** ON once physically on the Mac (preserving owner security).
 
-*On **macOS 15 Sequoia or older**, add a 4th limit: unplanned power-loss FileVault unlock requires physical input or hardware (planned reboots still work via `fdesetup authrestart`).*
+*On **macOS 15 Sequoia or older**, add a 4th limit: unplanned power-loss FileVault unlock requires physical input or hardware (planned reboots go through `fdesetup authrestart`).*
+
+*As of 2026-12-22, no restart has been run end to end with `t3nokvm`, neither a planned one nor a pre-boot unlock on macOS 26+. Try yours once while someone is near the Mac.*
 
 ## Quick Start
 
@@ -80,9 +82,11 @@ npm ci && npm link
 
 2. **Configure a target and run `doctor`** (back on the controller):
    ```bash
+   ssh-copy-id <mac-username>@<mac-ip>     # t3nokvm signs in with your SSH key (ssh-keygen makes one)
    t3nokvm init --target mac --host <mac-ip> --user <mac-username>
    t3nokvm doctor --target mac
    ```
+   `init` prints a command that saves your Mac password for t3nokvm. Run it before `doctor`, which signs in to the Mac to check that everything works.
 
 3. **Connect to T3 Code (MCP + Live Web Console):**
    ```bash

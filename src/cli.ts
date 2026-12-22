@@ -62,7 +62,7 @@ import {
   type Capability,
 } from "./security/policy.js";
 import { inspectTargetSecretWarnings, readSecretFile } from "./security/secrets.js";
-import { defaultLocalUsername, TargetExecutor } from "./transport/target.js";
+import { defaultLocalUsername, shellQuote, TargetExecutor } from "./transport/target.js";
 import { startWebUiServer } from "./ui/server.js";
 import { runMacVerificationSuite } from "./verify/runner.js";
 import {
@@ -84,6 +84,11 @@ export interface CliRuntimeIo {
   waitForever?: boolean;
   inspectPrompts?: InputGuardContext["inspectPrompts"];
   inspectFocus?: InputGuardContext["inspectFocus"];
+}
+
+/** Works in sh, bash and zsh, whose `read` options differ. */
+export function savePasswordCommand(path: string): string {
+  return `(umask 077; trap 'stty echo' EXIT; printf 'Mac password: '; stty -echo; IFS= read -r pw; echo; printf '%s\\n' "$pw" > ${shellQuote(path)})`;
 }
 
 export function parseFlags(args: string[]): { positional: string[]; flags: Map<string, string> } {
@@ -495,10 +500,15 @@ export async function runCli(argv: string[], io: CliRuntimeIo = {}): Promise<voi
       );
     } else if (loginPasswordRef.source === "file") {
       stdout(
-        `Secret ref: file:${loginPasswordRef.path} (write with mode 0600 using hidden stdin: IFS= read -r -s -p 'Mac password: ' pw; echo "$pw" > ${JSON.stringify(loginPasswordRef.path)}; unset pw; chmod 0600 ${JSON.stringify(loginPasswordRef.path)})`,
+        `Save the Mac password for t3nokvm (typed hidden, readable only by you):\n  ${savePasswordCommand(loginPasswordRef.path)}`,
       );
     } else if (loginPasswordRef.source === "env") {
       stdout(`Secret ref: env:${loginPasswordRef.varName} (not recommended; prefer keychain or 0600 file)`);
+    }
+    if (mode === "ssh") {
+      stdout(
+        `t3nokvm signs in with an SSH key. If you have not set one up, run \`ssh-copy-id ${user ? `${user}@` : ""}${host}\`. Then check everything with \`t3nokvm doctor\`.`,
+      );
     }
     return;
   }
@@ -753,6 +763,10 @@ export async function runCli(argv: string[], io: CliRuntimeIo = {}): Promise<voi
       getKeychainStatus(exec).catch((e) => ({ error: String(e) })),
       getFileVaultStatus(exec).catch((e) => ({ error: String(e) })),
     ]);
+    const screenSharingError =
+      cmd === "doctor" && health.rfbListening && health.pboardHealthy
+        ? await exec.withRfb(async () => null).catch((e: unknown) => (e instanceof Error ? e.message : String(e)))
+        : undefined;
     const securityWarnings = inspectTargetSecretWarnings(target);
     if (!target.sshHostKeyStrict && target.mode === "ssh") {
       securityWarnings.push(
@@ -768,6 +782,8 @@ export async function runCli(argv: string[], io: CliRuntimeIo = {}): Promise<voi
       const { lines, failed } = formatDoctorChecklist({
         target: target.id,
         health,
+        screenSharingError,
+        overSsh: target.mode === "ssh",
         keychain: kc,
         filevault: fv,
         leasesIntegrity: policy.verifyLeasesIntegrity(),
@@ -794,6 +810,7 @@ export async function runCli(argv: string[], io: CliRuntimeIo = {}): Promise<voi
           securityWarnings,
           target: target.id,
           health,
+          screenSharingError,
           keychain: kc,
           filevault: fv,
         },

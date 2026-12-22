@@ -195,6 +195,8 @@ describe("CLI input and verify policy parity with MCP", () => {
 describe("doctor checklist", () => {
   const healthy: DoctorInput = {
     target: "mac",
+    screenSharingError: null,
+    overSsh: true,
     health: {
       hostname: "mac",
       macosVersion: "15.7",
@@ -236,6 +238,20 @@ describe("doctor checklist", () => {
     expect(failed).toBe(false);
     expect(lines.some((l) => l.startsWith("[FAIL]"))).toBe(false);
     expect(lines.filter((l) => l.startsWith("[OK]")).length).toBeGreaterThanOrEqual(6);
+  });
+
+  it("fails when the saved password is missing or wrong", () => {
+    const { lines, failed } = formatDoctorChecklist({ ...healthy, screenSharingError: "RFB authentication failed" });
+    expect(failed).toBe(true);
+    expect(lines).toContain("[FAIL] Could not sign in to Screen Sharing: RFB authentication failed");
+  });
+
+  it("does not suggest an unlock that cannot last over SSH", () => {
+    const keychain = { ...healthy.keychain, unlocked: false } as DoctorInput["keychain"];
+    const keychainLine = (overSsh: boolean) =>
+      formatDoctorChecklist({ ...healthy, keychain, overSsh }).lines.find((l) => l.includes("Login keychain"));
+    expect(keychainLine(true)).toMatch(/^\[OK\]/);
+    expect(keychainLine(false)).toContain("Run `t3nokvm keychain`");
   });
 
   it("fails an unhealthy host and warns about a missing helper", () => {

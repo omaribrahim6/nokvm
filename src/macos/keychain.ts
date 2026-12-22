@@ -100,7 +100,12 @@ export async function unlockKeychain(
               message: `Native keychain-unlock reported failure (status ${String(statusValue)}): ${messageValue}`,
             };
           }
-          return { unlocked: unlockedValue && statusOk, message: messageValue };
+          const unlocked = unlockedValue && statusOk;
+          const scope =
+            unlocked && exec.target.mode === "ssh"
+              ? " macOS applies this only to this SSH login, which has now ended. For a Keychain prompt on the Mac's screen, unlock the prompt instead."
+              : "";
+          return { unlocked, message: messageValue + scope };
         }
       }
     } catch {
