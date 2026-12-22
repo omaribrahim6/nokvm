@@ -80,9 +80,11 @@ npm ci && npm link
 
 2. **Configure a target and run `doctor`** (back on the controller):
    ```bash
+   ssh-copy-id <mac-username>@<mac-ip>     # t3nokvm signs in with your SSH key (ssh-keygen makes one)
    t3nokvm init --target mac --host <mac-ip> --user <mac-username>
    t3nokvm doctor --target mac
    ```
+   `init` prints a command that saves your Mac password for t3nokvm. Run it before `doctor`, which signs in to the Mac to check that everything works.
 
 3. **Connect to T3 Code (MCP + Live Web Console):**
    ```bash

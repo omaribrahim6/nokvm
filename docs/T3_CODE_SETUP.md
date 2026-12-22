@@ -31,6 +31,12 @@ Build and link `t3nokvm` once (`npm ci` builds `dist/`, `npm link` puts `t3nokvm
 npm ci && npm link
 ```
 
+`t3nokvm` signs in to the Mac with an SSH key. Add yours once, which also saves the Mac's host key (`ssh-keygen` makes a key if you have none):
+
+```bash
+ssh-copy-id yourmacuser@192.168.1.42
+```
+
 Initialize your target Mac profile (example for a MacBook reachable over LAN or Tailscale):
 
 ```bash
@@ -49,15 +55,10 @@ Store your login password in macOS Keychain (recommended on macOS):
 security add-generic-password -U -s t3nokvm -a yourmacuser -w
 ```
 
-Or on Linux, create the secret file with hidden stdin input so the password never appears in shell history or process arguments (run this in an interactive terminal):
+Or on Linux, save it to a file that only you can read. The input is hidden, and the password never appears in shell history or process arguments (`init` prints this command with your exact path):
 
 ```bash
-umask 077
-mkdir -p ~/.config/t3nokvm
-read -r -s -p "macOS login password for yourmacuser: " T3_SECRET
-printf '%s\n' "$T3_SECRET" > ~/.config/t3nokvm/macbook.secret
-unset T3_SECRET
-chmod 0600 ~/.config/t3nokvm/macbook.secret
+(umask 077; trap 'stty echo' EXIT; printf 'Mac password: '; stty -echo; IFS= read -r pw; echo; printf '%s\n' "$pw" > "$HOME/.config/t3nokvm/macbook.secret")
 ```
 
 On Windows, use PowerShell with hidden input, then restrict the file to your account (`init` prints this recipe with your exact path):
