@@ -114,7 +114,9 @@ export class TargetExecutor {
         allowInsecureAuth: this.target.rfbAllowInsecureAuth ?? false,
       });
 
-      return await fn(client);
+      const result = await fn(client);
+      await client.confirmInput();
+      return result;
     } finally {
       client.close();
       tunnel?.close();

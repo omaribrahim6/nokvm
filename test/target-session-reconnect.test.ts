@@ -67,7 +67,7 @@ function startMockRfbServer(port = 0, incrementalUpdates = 0): Promise<{
               hdr.writeUInt16BE(2, 8);
               hdr.writeUInt16BE(2, 10);
               hdr.writeInt32BE(0, 12);
-              socket.write(Buffer.concat([hdr, Buffer.alloc(16, 200)]));
+              socket.write(Buffer.concat([hdr, Buffer.alloc(16, inc ? 100 : 200)]));
             }
           } else {
             return;

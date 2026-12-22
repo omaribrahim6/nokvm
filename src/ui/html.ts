@@ -482,6 +482,9 @@ export function renderHtml(targetId: string): string {
     let stream;
     let streamEpoch = 0;
     let paintQueue = Promise.resolve();
+    let inputQueue = [];
+    let inputInFlight = false;
+    const heldKeys = new Map();
     let expiries = [];
 
     function toggleInspector() {
@@ -654,10 +657,49 @@ export function renderHtml(targetId: string): string {
       return (b & 1) | ((b & 4) >> 1) | ((b & 2) << 1);
     }
 
+    function queueInput(event) {
+      const last = inputQueue[inputQueue.length - 1];
+      if (last && last.type === event.type) {
+        if (event.type === 'pointer' && last.mask === event.mask) {
+          inputQueue[inputQueue.length - 1] = event;
+          return;
+        }
+        if (event.type === 'scroll') {
+          last.deltaY = Math.max(-20, Math.min(20, last.deltaY + event.deltaY));
+          return;
+        }
+      }
+      inputQueue.push(event);
+      flushInput();
+    }
+
+    // One request at a time, so key and button events reach the Mac in the order they happened.
+    async function flushInput() {
+      if (inputInFlight) return;
+      inputInFlight = true;
+      try {
+        while (inputQueue.length) {
+          const res = await fetch('/api/input', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ events: inputQueue.splice(0, 256) }),
+          });
+          if (!res.ok) throw new Error('Input rejected (' + res.status + ')');
+        }
+      } catch {
+        inputQueue = [];
+        heldKeys.clear();
+        pointerMask = 0;
+        if (!killed) setToast('Input was not delivered.', true);
+      } finally {
+        inputInFlight = false;
+      }
+    }
+
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());
     function sendPointer(ev) {
       const { x, y } = toCoords(ev);
-      fetch('/api/pointer', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ x, y, mask: pointerMask }) });
+      queueInput({ type: 'pointer', x, y, mask: pointerMask });
     }
     canvas.addEventListener('pointerdown', (ev) => {
       if (!frameWidth || !frameHeight || !live) return;
@@ -697,28 +739,40 @@ export function renderHtml(targetId: string): string {
       ev.preventDefault();
       const { x, y } = toCoords(ev);
       const deltaY = ev.deltaY > 0 ? 3 : -3;
-      fetch('/api/scroll', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ x, y, deltaY }) });
+      queueInput({ type: 'scroll', x, y, deltaY });
     }, { passive: false });
 
+    function sendKeyUp(code) {
+      queueInput({ type: 'key', key: heldKeys.get(code), down: false });
+      heldKeys.delete(code);
+    }
+    // The Mac must see the same key go up that went down, but ev.key changes when Shift is released first.
     wrap.addEventListener('keydown', (ev) => {
       ev.preventDefault();
       if (!live) return;
-      fetch('/api/key-raw', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: ev.key, down: true }) });
+      if (heldKeys.has(ev.code) && heldKeys.get(ev.code) !== ev.key) sendKeyUp(ev.code);
+      heldKeys.set(ev.code, ev.key);
+      queueInput({ type: 'key', key: ev.key, down: true });
     });
     wrap.addEventListener('keyup', (ev) => {
       ev.preventDefault();
-      fetch('/api/key-raw', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: ev.key, down: false }) });
+      // macOS browsers never fire keyup for keys released while Command is held.
+      if (ev.key === 'Meta') {
+        for (const [code, key] of [...heldKeys]) {
+          if (!['Meta', 'Shift', 'Control', 'Alt'].includes(key)) sendKeyUp(code);
+        }
+      }
+      if (heldKeys.has(ev.code)) sendKeyUp(ev.code);
     });
     function releaseInputs() {
       pointerMask = 0;
-      fetch('/api/release-inputs', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: '{}',
-      });
+      heldKeys.clear();
+      queueInput({ type: 'release' });
     }
     function releaseInputsKeepalive() {
       pointerMask = 0;
+      heldKeys.clear();
+      inputQueue = [];
       fetch('/api/release-inputs', {
         method: 'POST',
         keepalive: true,
@@ -726,7 +780,9 @@ export function renderHtml(targetId: string): string {
         body: '{}',
       });
     }
-    window.addEventListener('blur', releaseInputs);
+    window.addEventListener('blur', () => {
+      if (!killed) releaseInputs();
+    });
     window.addEventListener('pagehide', releaseInputsKeepalive);
     window.addEventListener('beforeunload', releaseInputsKeepalive);
     wrap.addEventListener('blur', () => {
@@ -840,9 +896,15 @@ export function renderHtml(targetId: string): string {
     }
 
     connectStream();
-    refreshStatus();
     setInterval(() => { if (expiries.length) renderLeases(); }, 1000);
-    setInterval(refreshStatus, 5000);
+    async function pollStatus() {
+      if (!document.hidden) await refreshStatus();
+      setTimeout(pollStatus, 5000);
+    }
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) refreshStatus();
+    });
+    pollStatus();
   </script>
 </body>
 </html>`;

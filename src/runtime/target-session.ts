@@ -37,19 +37,44 @@ export interface TargetSessionOptions {
   autoReconnect?: boolean;
   initialReconnectDelayMs?: number;
   maxReconnectDelayMs?: number;
+  /** Silence on an unchanged desktop before the server is probed for liveness. */
+  idleProbeMs?: number;
   isKilled?: () => boolean;
 }
 
 const INPUT_RELEASE_TIMEOUT_MS = 1500;
 const PATCH_AREA_THRESHOLD = 0.4;
 
-function unionDirtyRect(a: DirtyRect | null, b: DirtyRect): DirtyRect {
-  if (!a) return { x: b.x, y: b.y, width: b.width, height: b.height };
-  const x0 = Math.min(a.x, b.x);
-  const y0 = Math.min(a.y, b.y);
-  const x1 = Math.max(a.x + a.width, b.x + b.width);
-  const y1 = Math.max(a.y + a.height, b.y + b.height);
-  return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+const MAX_PATCHES_PER_FLUSH = 16;
+
+const areaOf = (r: DirtyRect): number => r.width * r.height;
+
+function unionRect(a: DirtyRect, b: DirtyRect): DirtyRect {
+  const x = Math.min(a.x, b.x);
+  const y = Math.min(a.y, b.y);
+  return {
+    x,
+    y,
+    width: Math.max(a.x + a.width, b.x + b.width) - x,
+    height: Math.max(a.y + a.height, b.y + b.height) - y,
+  };
+}
+
+/**
+ * Adds a dirty region to a list, merging regions only when their bounding box covers little more
+ * than the two regions themselves. Changes in opposite corners therefore stay two small patches.
+ */
+export function addDirtyRect(rects: DirtyRect[], added: DirtyRect): DirtyRect[] {
+  let merged = added;
+  let rest = rects;
+  for (;;) {
+    const near = rest.find((r) => areaOf(unionRect(r, merged)) <= 1.25 * (areaOf(r) + areaOf(merged)));
+    if (!near) break;
+    merged = unionRect(near, merged);
+    rest = rest.filter((r) => r !== near);
+  }
+  const next = [...rest, merged];
+  return next.length > MAX_PATCHES_PER_FLUSH ? [next.reduce(unionRect)] : next;
 }
 
 /**
@@ -74,7 +99,7 @@ export class TargetSession extends EventEmitter {
   private lastEmittedRevision = 0;
   private lastFrame: StreamFramePayload | null = null;
   private frameDirty = false;
-  private pendingDirtyRect: DirtyRect | null = null;
+  private pendingDirtyRects: DirtyRect[] = [];
   private pendingFlushTimer: NodeJS.Timeout | null = null;
   private flushInFlight: Promise<void> | null = null;
   private fullFrameEncodeInFlight: {
@@ -87,6 +112,7 @@ export class TargetSession extends EventEmitter {
   private readonly autoReconnect: boolean;
   private readonly initialReconnectDelayMs: number;
   private readonly maxReconnectDelayMs: number;
+  private readonly idleProbeMs: number;
   private readonly isKilled?: () => boolean;
 
   constructor(
@@ -97,6 +123,7 @@ export class TargetSession extends EventEmitter {
     this.autoReconnect = options.autoReconnect ?? true;
     this.initialReconnectDelayMs = options.initialReconnectDelayMs ?? 1000;
     this.maxReconnectDelayMs = options.maxReconnectDelayMs ?? 15000;
+    this.idleProbeMs = options.idleProbeMs ?? 60_000;
     this.isKilled = options.isKilled;
   }
 
@@ -201,7 +228,7 @@ export class TargetSession extends EventEmitter {
   }
 
   private clearPendingDirty(): void {
-    this.pendingDirtyRect = null;
+    this.pendingDirtyRects = [];
     this.clearPendingFlushTimer();
   }
 
@@ -392,8 +419,7 @@ export class TargetSession extends EventEmitter {
           client.isConnected()
         ) {
           await client.requestUpdate(true);
-          // RFC 6143 allows long waits when desktop is completely idle
-          const update = await client.readNextUpdate(60_000);
+          const update = await client.waitForUpdate({ idleProbeMs: this.idleProbeMs });
           if (this.streamingClient !== client || this.closed || this.isKilledNow()) break;
           if (update.resized) {
             await client.requestUpdate(false);
@@ -408,14 +434,14 @@ export class TargetSession extends EventEmitter {
             }
             continue;
           }
-          if (update.rectCount > 0 && update.dirtyRect) {
+          if (update.dirtyRects.length > 0) {
             this.fbRevision += 1;
             this.frameDirty = true;
             if (!this.hasViewers()) {
               this.clearPendingDirty();
               continue;
             }
-            this.pendingDirtyRect = unionDirtyRect(this.pendingDirtyRect, update.dirtyRect);
+            this.pendingDirtyRects = update.dirtyRects.reduce(addDirtyRect, this.pendingDirtyRects);
             const now = Date.now();
             const elapsed = now - this.lastEmitMs;
             if (elapsed >= this.minFrameIntervalMs) {
@@ -434,7 +460,7 @@ export class TargetSession extends EventEmitter {
                   this.clearPendingDirty();
                   return;
                 }
-                if (!this.pendingDirtyRect) return;
+                if (this.pendingDirtyRects.length === 0) return;
                 void this.flushDirtyRectAsync(client).catch(() => {});
               }, waitMs);
               this.pendingFlushTimer.unref?.();
@@ -464,14 +490,14 @@ export class TargetSession extends EventEmitter {
 
   private async flushDirtyRectAsync(client: RfbClient): Promise<void> {
     if (this.flushInFlight) {
-      // Wait for the active serialized flush (which drains any newly merged pendingDirtyRect).
+      // Wait for the active serialized flush (which drains any newly added pendingDirtyRects).
       await this.flushInFlight;
       return;
     }
 
     const runner = (async (): Promise<void> => {
       while (
-        this.pendingDirtyRect &&
+        this.pendingDirtyRects.length > 0 &&
         this.streamingClient === client &&
         !this.closed &&
         !this.isKilledNow()
@@ -481,13 +507,13 @@ export class TargetSession extends EventEmitter {
           this.clearPendingDirty();
           return;
         }
-        const rect = this.pendingDirtyRect;
-        this.pendingDirtyRect = null;
+        const rects = this.pendingDirtyRects;
+        this.pendingDirtyRects = [];
 
         const frameWidth = client.width;
         const frameHeight = client.height;
         const totalPixels = frameWidth * frameHeight;
-        const dirtyPixels = rect.width * rect.height;
+        const dirtyPixels = rects.reduce((sum, rect) => sum + areaOf(rect), 0);
         const canSendPatch =
           this.listenerCount("patch") > 0 &&
           totalPixels > 0 &&
@@ -499,11 +525,13 @@ export class TargetSession extends EventEmitter {
         }
 
         const snapshotRev = this.fbRevision;
-        const snapshotSeq = ++this.seq;
+        const firstSeq = this.seq + 1;
+        this.seq += rects.length;
         this.lastEmitMs = Date.now();
         this.frameDirty = true;
         const desktopName = client.desktopName;
-        const png = await client.encodeRectToPngAsync(rect);
+        // Every rect is copied out of the framebuffer before the first await, so the patches agree.
+        const pngs = await Promise.all(rects.map((rect) => client.encodeRectToPngAsync(rect)));
         if (
           this.streamingClient !== client ||
           this.closed ||
@@ -516,19 +544,19 @@ export class TargetSession extends EventEmitter {
         }
 
         this.lastEmittedRevision = Math.max(this.lastEmittedRevision, snapshotRev);
-        const payload: StreamPatchPayload = {
-          seq: snapshotSeq,
-          timestamp: Date.now(),
-          x: rect.x,
-          y: rect.y,
-          width: rect.width,
-          height: rect.height,
-          frameWidth,
-          frameHeight,
-          pngBase64: png.toString("base64"),
-          desktopName,
-        };
-        this.emit("patch", payload);
+        const timestamp = Date.now();
+        rects.forEach((rect, i) => {
+          const payload: StreamPatchPayload = {
+            seq: firstSeq + i,
+            timestamp,
+            ...rect,
+            frameWidth,
+            frameHeight,
+            pngBase64: pngs[i]!.toString("base64"),
+            desktopName,
+          };
+          this.emit("patch", payload);
+        });
       }
     })();
 
@@ -632,7 +660,7 @@ export class TargetSession extends EventEmitter {
 
   async typeText(text: string): Promise<void> {
     const client = await this.ensureConnected();
-    await client.typeText(text, 15);
+    await client.typeText(text);
   }
 
   async releaseAllInputs(): Promise<void> {

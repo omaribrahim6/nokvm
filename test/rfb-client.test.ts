@@ -228,7 +228,7 @@ describe("RfbClient integration against mock Apple RFB 003.889 server", () => {
     client.close();
 
     expect(activeServer.receivedPointers.some((p) => p.x === 120 && p.y === 340 && p.mask === 1)).toBe(true);
-    expect(activeServer.receivedKeys.some((k) => k.keysym === 0xffe7 && k.down)).toBe(true);
+    expect(activeServer.receivedKeys.some((k) => k.keysym === 0xffeb && k.down)).toBe(true);
     expect(activeServer.receivedKeys.some((k) => k.keysym === 0x0020 && k.down)).toBe(true);
   });
 

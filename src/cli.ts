@@ -377,7 +377,12 @@ export async function runCli(argv: string[], io: CliRuntimeIo = {}): Promise<voi
       await ui.close();
       return;
     }
-    await new Promise(() => {});
+    await new Promise<void>((resolveStop) => {
+      process.once("SIGINT", resolveStop);
+      process.once("SIGTERM", resolveStop);
+    });
+    await ui.close();
+    return;
   }
 
   if (cmd === "scenarios") {

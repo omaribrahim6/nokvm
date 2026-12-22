@@ -48,6 +48,7 @@ import {
 } from "../macos/prompts.js";
 import { executePowerCycle } from "../power/provider.js";
 import { sendWakeOnLan } from "../power/wol.js";
+import { MAX_SCROLL_DELTA } from "../rfb/client.js";
 import { AuditLogger } from "../security/audit.js";
 import { enforceInputGuard } from "../security/input-guard.js";
 import { PolicyEngine, type Capability } from "../security/policy.js";
@@ -483,7 +484,7 @@ export function createNoKvmMcpServer(options: CreateServerOptions = {}): McpServ
       target: z.string().optional(),
       x: z.number(),
       y: z.number(),
-      deltaY: z.number().int().min(-50).max(50),
+      deltaY: z.number().int().min(-MAX_SCROLL_DELTA).max(MAX_SCROLL_DELTA),
       backend: BackendTypeSchema.optional(),
       coordinateSpace: CoordinateSpaceArg,
     },
