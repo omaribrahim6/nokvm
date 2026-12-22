@@ -45,7 +45,7 @@ describe("inspectFocus without Accessibility permission", () => {
     const withRfb = vi.spyOn(exec, "withRfb");
     expect(await inspectFocus(exec)).toMatchObject({ available: false, ownedByProtectedAuth: false });
     await expect(
-      performBrokeredUnlock(exec, { inspectHealthFn: async () => ({ screenLocked: false }) }),
+      performBrokeredUnlock(exec, { inspectHealthFn: async () => ({ screenLocked: false, restoreMachineState: "0" }) }),
     ).rejects.toThrow(/Safety guard/);
     expect(withRfb).not.toHaveBeenCalled();
   });
