@@ -101,7 +101,7 @@ describe("findPermissionButton", () => {
 });
 
 /** A Mac whose app asks for `services` in turn; `press` decides what a click makes macOS record. */
-function fakeMac(services: string[], press: (side: "left" | "right") => [number, number], opts: { crashes?: boolean; cancelled?: boolean; allAtOnce?: boolean; stacked?: string[] } = {}) {
+function fakeMac(services: string[], press: (side: "left" | "right") => [number, number], opts: { crashes?: boolean; cancelled?: boolean; allAtOnce?: boolean; stacked?: string[]; animated?: boolean } = {}) {
   const exec = new TargetExecutor(TargetConfigSchema.parse({ id: "mac", mode: "ssh", host: "10.0.0.7" }));
   const scripts: string[] = [];
   let log: string[] = [];
@@ -111,6 +111,7 @@ function fakeMac(services: string[], press: (side: "left" | "right") => [number,
   const window = { number: 1, onScreen: true, ownerName: "UserNotificationCenter", ownerPath: "", windowTitle: "", pid: 1, layer: 0 };
   const bounds = { x: 100, y: 200, width: 260, height: 220 };
   let queue: string[] = [];
+  const shown = new Set<string>();
   const isStacked = () => Boolean(open && opts.stacked?.includes(open));
   const next = () => {
     open = queue.shift();
@@ -139,7 +140,11 @@ function fakeMac(services: string[], press: (side: "left" | "right") => [number,
       next();
     }
     if (script.includes("log show")) return ok(log.join("\n"));
-    if (script.includes("CGWindowListCopyWindowInfo")) return ok(JSON.stringify(open ? [{ ...window, bounds, ownerName: open === "ScreenCapture" ? "universalAccessAuthWarn" : window.ownerName }] : []));
+    if (script.includes("CGWindowListCopyWindowInfo")) {
+      const grown = opts.animated && open && !shown.has(open) ? { x: 91, y: 192, width: 278, height: 236 } : bounds;
+      if (open) shown.add(open);
+      return ok(JSON.stringify(open ? [{ ...window, bounds: grown, ownerName: open === "ScreenCapture" ? "universalAccessAuthWarn" : window.ownerName }] : []));
+    }
     return ok("");
   });
   const client = {
@@ -200,6 +205,12 @@ describe("runPermissionTest", () => {
     const { report } = await runTest(exec);
     expect(report.passed).toBe(true);
     expect(report.runs[0]?.permissions.map((p) => p.service)).toEqual(["Camera", "Calendar", "Photos"]);
+  });
+
+  it("measures a prompt after its opening animation", async () => {
+    const { exec } = fakeMac(["AddressBook"], honest, { animated: true });
+    const { report } = await runTest(exec);
+    expect(report.runs[0]?.permissions[0]?.prompt).toMatchObject({ width: 260, height: 220 });
   });
 
   it("allows the prompts that have their buttons stacked", async () => {
