@@ -158,6 +158,7 @@ export const T3NoKVMConfigSchema = z.object({
       rfbTunnelOverSsh: false,
       rfbAllowInsecureAuth: false,
       rfbAllowPlaintextLan: false,
+      appLogins: {},
       keychainPath: "~/Library/Keychains/login.keychain-db",
       preferredBackend: "auto",
     },
