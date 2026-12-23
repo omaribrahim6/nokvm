@@ -7,29 +7,37 @@ export type PermissionChoice = "allow" | "deny";
 /** One permission request of an app, as macOS logged it. */
 export interface PermissionRequest {
   id: string;
-  /** The app's bundle identifier, or its path when it has none. */
+  /**
+   * The app's bundle identifier, or its path when it has none. Empty for an unanswered Automation
+   * prompt, because macOS logs that one without an identifier.
+   */
   app: string;
   /** What the app asked for, such as "Microphone". */
   service: string;
-  /** Null while macOS waits for an answer. */
-  answer: "allowed" | "denied" | "limited" | null;
+  /** Null while macOS waits for an answer. "unlogged" for Automation: macOS logs that it was answered, not how. */
+  answer: RecordedAnswer | null;
   /** False when macOS decided by itself, for example because the app quit. */
   answeredByUser: boolean;
+  /** Only System Settings can allow this one, such as Screen Recording. */
+  settingsOnly?: boolean;
 }
+
+export type RecordedAnswer = "allowed" | "denied" | "limited" | "unlogged";
 
 export interface PermissionAnswer {
   app: string;
   service: string;
   choice: PermissionChoice;
-  recorded: "allowed" | "denied" | "limited";
+  recorded: RecordedAnswer;
 }
 
 const LOG_PREDICATE =
-  'process == "tccd" AND (eventMessage BEGINSWITH "AUTHREQ_PROMPTING" OR eventMessage BEGINSWITH "AUTHREQ_RESULT")';
+  'process == "tccd" AND (eventMessage BEGINSWITH "AUTHREQ_PROMPTING" OR eventMessage BEGINSWITH "AUTHREQ_RESULT" OR eventMessage BEGINSWITH "Prompting for access to indirect object" OR eventMessage BEGINSWITH "Publishing <TCCDEvent")';
 const ANSWERS: Record<string, PermissionRequest["answer"]> = { "0": "denied", "2": "allowed", "3": "limited" };
 /** The process that shows prompts for permissions only System Settings can allow. */
 export const SETTINGS_PROMPT = "universalAccessAuthWarn";
 const USER_CONSENT = "2";
+const AUTOMATION = "AppleEvents";
 const ANSWER_TIMEOUT_MS = 12_000;
 
 /** Reads tccd's log lines (measured on macOS 15.8.3 and 26.7.3, 2026-12-23), oldest request first. */
@@ -40,6 +48,24 @@ export function parsePermissionLog(log: string): PermissionRequest[] {
     if (asked) {
       const [, id, service, app] = asked;
       requests.set(id!, { id: id!, app: app!, service: service!, answer: null, answeredByUser: false });
+      continue;
+    }
+    if (line.includes("] Prompting for access to indirect object ")) {
+      const id = `automation-${requests.size}`;
+      requests.set(id, { id, app: "", service: AUTOMATION, answer: null, answeredByUser: false });
+      continue;
+    }
+    const saved = /<TCCDEvent: type=(?:Create|Modify), service=(?:kTCCService)?(\w+), .*\bidentifier=([^>]*)>/.exec(line);
+    if (saved) {
+      const [, service, app] = saved;
+      const all = [...requests.values()];
+      const automation = all.find((r) => r.service === AUTOMATION && r.answer === null);
+      if (service === AUTOMATION && automation) {
+        Object.assign(automation, { app, answer: "unlogged", answeredByUser: true });
+      } else if (!all.some((r) => r.service === service && r.app === app)) {
+        const id = `settings-${requests.size}`;
+        requests.set(id, { id, app: app!, service: service!, answer: "denied", answeredByUser: false, settingsOnly: true });
+      }
       continue;
     }
     const answered = /AUTHREQ_RESULT: msgID=([\d.]+), authValue=(\d+), authReason=(\d+)/.exec(line);
@@ -135,7 +161,7 @@ export async function answerPermissionPrompt(
   if (waiting.length === 0) {
     throw new Error("A prompt is open, but macOS logged no app asking for a permission in the last 10 minutes. Take a screenshot to see what it is.");
   }
-  const other = opts.app && waiting.find((r) => r.app !== opts.app);
+  const other = opts.app && waiting.find((r) => r.app && r.app !== opts.app);
   if (other) {
     throw new Error(`${other.app} is waiting for a permission too, so the open prompt may not be for ${opts.app}. Answer it first.`);
   }
@@ -150,6 +176,9 @@ export async function answerPermissionPrompt(
       (r) => r.answeredByUser && waiting.some((w) => w.id === r.id),
     );
     if (answered?.answer) {
+      if (opts.app && answered.app !== opts.app) {
+        throw new Error(`The prompt belonged to ${answered.app}, not ${opts.app}. It was answered with ${opts.choice}.`);
+      }
       return { app: answered.app, service: answered.service, choice: opts.choice, recorded: answered.answer };
     }
     await new Promise((r) => setTimeout(r, 500));

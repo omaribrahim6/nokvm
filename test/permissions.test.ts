@@ -18,6 +18,11 @@ const asked = (id: string, service: string, app = APP) =>
 const result = (id: string, value: number, reason: number) =>
   `2026-12-23 22:31:54.969 Df tccd[1891:442d] [com.apple.TCC:access] AUTHREQ_RESULT: msgID=${id}, authValue=${value}, authReason=${reason}, authVersion=1, desired_auth=0, error=(null),`;
 
+const saved = (service: string, type: string, app = APP) =>
+  `2026-12-23 23:24:36.417 Df tccd[1853:3230] [com.apple.TCC:events] Publishing <TCCDEvent: type=${type}, service=kTCCService${service}, identifier_type=Bundle ID, identifier=${app}> to 3 subscribers: {`;
+const AUTOMATION_ASKED =
+  "2026-12-23 23:24:21.884 Df tccd[1853:2f64] [com.apple.TCC:access] Prompting for access to indirect object Finder by PermApp";
+
 let dir = "";
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "t3nokvm-permissions-"));
@@ -42,6 +47,21 @@ describe("parsePermissionLog", () => {
       { id: "7319.3", app: APP, service: "AddressBook", answer: "denied", answeredByUser: true },
       { id: "7319.4", app: APP, service: "Microphone", answer: "allowed", answeredByUser: true },
       { id: "7319.5", app: APP, service: "Camera", answer: null, answeredByUser: false },
+    ]);
+  });
+
+  it("reads an Automation prompt, whose answer macOS does not log", () => {
+    expect(parsePermissionLog(AUTOMATION_ASKED)).toMatchObject([{ app: "", service: "AppleEvents", answer: null }]);
+    expect(parsePermissionLog([AUTOMATION_ASKED, saved("AppleEvents", "Create")].join("\n"))).toMatchObject([
+      { app: APP, service: "AppleEvents", answer: "unlogged", answeredByUser: true },
+    ]);
+  });
+
+  it("names a permission only System Settings can allow, and adds nothing for the others", () => {
+    const log = [saved("ScreenCapture", "Modify"), asked("7.1", "Camera"), result("7.1", 2, 2), saved("Camera", "Create")];
+    expect(parsePermissionLog(log.join("\n"))).toMatchObject([
+      { app: APP, service: "ScreenCapture", settingsOnly: true },
+      { app: APP, service: "Camera", answer: "allowed" },
     ]);
   });
 
@@ -95,7 +115,9 @@ function fakeMac(services: string[], press: (side: "left" | "right") => [number,
   const next = () => {
     open = queue.shift();
     if (!open) return;
-    if (!opts.allAtOnce) log.push(asked(`${launches}.${queue.length}`, open));
+    if (open === "AppleEvents") log.push(AUTOMATION_ASKED);
+    else if (open === "ScreenCapture") log.push(saved(open, "Modify"));
+    else if (!opts.allAtOnce) log.push(asked(`${launches}.${queue.length}`, open));
     if (opts.cancelled) {
       log.push(result(`${launches}.${queue.length}`, 0, 13));
       open = undefined;
@@ -117,7 +139,7 @@ function fakeMac(services: string[], press: (side: "left" | "right") => [number,
       next();
     }
     if (script.includes("log show")) return ok(log.join("\n"));
-    if (script.includes("CGWindowListCopyWindowInfo")) return ok(JSON.stringify(open ? [{ ...window, bounds }] : []));
+    if (script.includes("CGWindowListCopyWindowInfo")) return ok(JSON.stringify(open ? [{ ...window, bounds, ownerName: open === "ScreenCapture" ? "universalAccessAuthWarn" : window.ownerName }] : []));
     return ok("");
   });
   const client = {
@@ -130,7 +152,8 @@ function fakeMac(services: string[], press: (side: "left" | "right") => [number,
     currentDisplays: async () => [],
     click: async (x: number, y: number) => {
       const [value, reason] = press((isStacked() ? y > 372 : x < 230) ? "left" : "right");
-      log.push(result(`${launches}.${queue.length}`, value, reason));
+      if (open === "AppleEvents") log.push(saved(open, "Create"));
+      else if (open !== "ScreenCapture") log.push(result(`${launches}.${queue.length}`, value, reason));
       if (opts.crashes) running = false;
       next();
     },
@@ -188,6 +211,17 @@ describe("runPermissionTest", () => {
       "Calendar allowed",
     ]);
     expect(report.passed).toBe(true);
+  });
+
+  it("says what it could not verify, instead of calling it a pass", async () => {
+    const { exec } = fakeMac(["AppleEvents", "ScreenCapture"], honest);
+    const { report, markdownPath } = await runTest(exec);
+    expect(report.runs[1]?.permissions).toMatchObject([
+      { service: "AppleEvents", recorded: "unlogged", status: "unverified" },
+      { service: "ScreenCapture", recorded: "nothing", status: "manual" },
+    ]);
+    expect(report.passed).toBe(true);
+    expect(readFileSync(markdownPath, "utf8")).toContain("macOS does not log which answer it saved");
   });
 
   it("fails when macOS records something else than was pressed", async () => {
