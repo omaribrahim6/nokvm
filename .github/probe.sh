@@ -7,7 +7,7 @@ say() { echo; echo "=== $*"; }
 C="$HOME/.config/t3nokvm"
 nokvm() { node dist/cli.js "$@" --target ci; }
 
-sed -i '' 's/offered.includes(SEC_APPLE_DH) && options.username/false && options.username/' dist/rfb/client.js; grep -c 'false && options.username' dist/rfb/client.js
+sed -i '' 's/if (offered.includes(SEC_APPLE_DH) /if (!offered /' dist/rfb/client.js; grep 'if (!offered' dist/rfb/client.js
 say "screen sharing with a throwaway VNC password"
 PW="$(openssl rand -hex 4)"
 sudo launchctl enable system/com.apple.screensharing
