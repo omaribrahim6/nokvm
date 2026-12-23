@@ -1,9 +1,5 @@
 import { shellQuote, type TargetExecutor } from "../transport/target.js";
-<<<<<<< HEAD
-import { performClick } from "./backends.js";
-=======
 import { performClick, readBrightness } from "./backends.js";
->>>>>>> feat/permission-testing
 import { inspectPromptPositions, type DetectedPrompt } from "./prompts.js";
 
 export type PermissionChoice = "allow" | "deny";
@@ -76,23 +72,6 @@ export async function readPermissionRequests(exec: TargetExecutor, since: string
 }
 
 /**
-<<<<<<< HEAD
- * Finds the button to press. "Don't Allow" is on the left and "Allow" on the right. Titles are not
- * compared, because they are in the Mac's language. Without Accessibility permission the positions
- * come from the window's size, which is the same for every prompt of this kind.
- */
-export function findPermissionButton(prompt: DetectedPrompt, choice: PermissionChoice): { x: number; y: number } {
-  const { bounds } = prompt;
-  const answers = prompt.buttons.filter((b) => b.width > 40).sort((a, b) => a.x - b.x);
-  const button = answers.length === 2 ? answers[choice === "allow" ? 1 : 0] : undefined;
-  if (button) return { x: button.x, y: button.y };
-  return {
-    x: Math.round(bounds.x + bounds.width * (choice === "allow" ? 0.73 : 0.27)),
-    y: Math.round(bounds.y + bounds.height - 30),
-  };
-}
-
-=======
  * Finds the button to press. "Don't Allow" is left of "Allow", or below it when the buttons are
  * stacked. Titles are not compared, because they are in the Mac's language. Without Accessibility
  * permission the positions come from the window's size.
@@ -123,7 +102,6 @@ async function areButtonsStacked(exec: TargetExecutor, { bounds }: DetectedPromp
   return Math.min(Math.abs(center! - left!), Math.abs(center! - right!)) < 8;
 }
 
->>>>>>> feat/permission-testing
 export async function findPermissionPrompt(exec: TargetExecutor): Promise<DetectedPrompt | undefined> {
   const inspection = await inspectPromptPositions(exec);
   if (!inspection.available) throw new Error(`Could not look for prompts: ${inspection.error ?? "unknown reason"}`);
@@ -162,13 +140,9 @@ export async function answerPermissionPrompt(
     throw new Error(`${other.app} is waiting for a permission too, so the open prompt may not be for ${opts.app}. Answer it first.`);
   }
 
-<<<<<<< HEAD
-  await performClick(exec, { ...findPermissionButton(prompt, opts.choice), isProtectedContext: true });
-=======
   const stacked = opts.choice === "allow" && (await areButtonsStacked(exec, prompt));
   const button = findPermissionButton(prompt, opts.choice, stacked);
   await performClick(exec, { ...button, isProtectedContext: true });
->>>>>>> feat/permission-testing
   const deadline = Date.now() + ANSWER_TIMEOUT_MS;
   while (Date.now() < deadline) {
     // Several requests can wait at once, and macOS does not log which one the open prompt is for.
