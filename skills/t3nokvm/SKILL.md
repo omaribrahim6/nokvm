@@ -9,7 +9,7 @@ Use the `t3nokvm` MCP server whenever a task on a macOS machine stalls on a syst
 
 ## Core Rules
 1. **Never ask the user to paste their macOS password into chat.** Use `mac_unlock_session`, `mac_keychain_unlock`, or `mac_filevault_unlock` so credentials stay inside the owner's local secret broker.
-2. **Respect owner authorization.** If a tool returns `Policy denied`, tell the user the exact `t3nokvm grant` command (or tell them to click **Grant Prompts 15m** in `t3nokvm ui`, which grants a 15-minute `protected-prompt` lease) instead of retrying in a loop.
+2. **Respect owner authorization.** `mac_status` reports the Mac's `policyMode`. In `full-access` the owner has already said yes to everything: act without asking for grants. Never change the policy mode yourself. If a tool returns `Policy denied`, tell the user the exact `t3nokvm grant` command (or tell them to click **Grant Prompts 15m** in `t3nokvm ui`, which grants a 15-minute `protected-prompt` lease) instead of retrying in a loop.
 3. **Always verify dismissal.** After clicking or unlocking a protected prompt, call `mac_inspect_prompts` or `mac_screenshot` to confirm the prompt actually cleared.
 4. **Prompt escalation is server-side.** Input tools do not accept an agent-supplied escalation flag. The server inspects protected prompts automatically and requires an active `protected-prompt` lease when a verified Apple system prompt is active or inspection is unavailable.
 

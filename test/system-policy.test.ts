@@ -2,7 +2,8 @@ import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { loadSystemPolicy } from "../src/config/store.js";
+import { SystemPolicyConfigSchema, T3NoKVMConfigSchema } from "../src/config/schema.js";
+import { applySystemPolicy, loadSystemPolicy, policyModeFor } from "../src/config/store.js";
 
 const tempDirs: string[] = [];
 function makeTempDir(): string {
@@ -15,6 +16,16 @@ afterEach(() => {
 });
 
 const POLICY = JSON.stringify({ version: 1, policyMode: "observe" });
+
+it("does not let a mode set for one Mac loosen the root-owned policy", () => {
+  const config = T3NoKVMConfigSchema.parse({
+    policyMode: "full-access",
+    targets: { mini: { id: "mini", policyMode: "full-access" } },
+  });
+  expect(policyModeFor(config, "mini")).toBe("full-access");
+  const pinned = applySystemPolicy(config, SystemPolicyConfigSchema.parse({ policyMode: "owner-approved" }));
+  expect(policyModeFor(pinned, "mini")).toBe("owner-approved");
+});
 
 describe.skipIf(process.platform === "win32")("loadSystemPolicy (POSIX)", () => {
   it("loads a regular non-writable policy file", () => {

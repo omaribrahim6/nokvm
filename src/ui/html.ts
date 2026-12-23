@@ -803,7 +803,7 @@ export function renderHtml(targetId: string): string {
       const active = expiries.filter(expiry => expiry > now);
       byId('leaseBadge').hidden = !active.length;
       if (!active.length) {
-        byId('leases').textContent = 'None active';
+        byId('leases').textContent = byId('policy').textContent === 'full-access' ? 'Not needed' : 'None active';
         return;
       }
       const seconds = Math.ceil((Math.min(...active) - now) / 1000);

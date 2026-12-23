@@ -301,7 +301,7 @@ export class PolicyEngine {
   private readonly ownerPublicKeyFile?: string;
 
   constructor(
-    private readonly mode: PolicyMode,
+    readonly mode: PolicyMode,
     private readonly killSwitchFile: string,
     private readonly leasesFile: string,
     options: PolicyEngineOptions = {},
@@ -614,10 +614,10 @@ export class PolicyEngine {
       };
     }
 
-    if (this.mode === "autonomous-lab") {
+    if (this.mode === "full-access") {
       return {
         allowed: true,
-        reason: 'Policy mode is "autonomous-lab" (owner opted in for unattended lab host).',
+        reason: 'Policy mode is "full-access" (the owner lets agents act on this Mac without asking).',
       };
     }
 

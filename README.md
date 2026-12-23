@@ -19,7 +19,7 @@ You keep SIP and FileVault enabled, install zero third-party kernel drivers, and
 - **Disconnect without re-locking**, plus a persistent 4K HiDPI headless display (no HDMI dummy plug).
 - **FileVault, power and wake:** `fdesetup authrestart`, pre-boot SSH unlock on macOS 26+, Wake-on-LAN, and optional smart-plug power cycling.
 - **Auto-reconnect** with exponential backoff after Wi-Fi or SSH drops, plus optional Wi-Fi self-heal.
-- **Owner-approved by default:** time-boxed capability leases, an instant kill switch, and a redacting audit log.
+- **You choose how much it asks:** approve time-boxed leases (the default), or give your agent `full-access` to a Mac once and never be asked again. Either way there is an instant kill switch and a redacting audit log.
 
 **Trust in three lines.** Every input action fails closed and escalates when a protected prompt is on screen or inspection is unavailable. Brokered passwords are typed only after the Lock Screen or a `SecCode`-verified Apple auth field is confirmed, and the Web KVM binds to loopback by default. Read [SECURITY.md](SECURITY.md) for the threat model and [docs/PROMPT_MATRIX.md](docs/PROMPT_MATRIX.md) for the live test evidence.
 
@@ -86,7 +86,9 @@ npm ci && npm link
    t3nokvm init --target mac --host <mac-ip> --user <mac-username>
    t3nokvm doctor --target mac
    ```
-   `init` prints a command that saves your Mac password for t3nokvm. Run it before `doctor`, which signs in to the Mac to check that everything works.
+   `init` asks once whether your agent may do everything on this Mac without asking you. Change it any time with `t3nokvm policy full-access` or `t3nokvm policy owner-approved`; each Mac has its own setting.
+
+   `init` also prints a command that saves your Mac password for t3nokvm. Run it before `doctor`, which signs in to the Mac to check that everything works.
 
 3. **Connect to T3 Code (MCP + Live Web Console):**
    ```bash
@@ -107,6 +109,7 @@ See [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
 - [Empirical macOS Prompt Matrix](docs/PROMPT_MATRIX.md)
 - [Architecture, Watchdog, Power & DFU](docs/ARCHITECTURE.md)
 - [Research Notes (X Thread & macOS Internals)](docs/RESEARCH.md)
+- [Roadmap](docs/ROADMAP.md)
 - [Security Model & Threat Boundaries](SECURITY.md)
 - [Contributing](CONTRIBUTING.md)
 

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runCli } from "../src/cli.js";
 import { T3NoKVMConfigSchema, TargetConfigSchema } from "../src/config/schema.js";
-import { getConfigPath, loadConfig, saveConfig } from "../src/config/store.js";
+import { getConfigPath, loadConfig, policyModeFor, saveConfig } from "../src/config/store.js";
 import { formatDoctorChecklist, type DoctorInput } from "../src/doctor.js";
 import { unlockPrebootFileVaultOverSsh } from "../src/macos/filevault.js";
 import type { FocusInspectionResult, PromptInspectionResult } from "../src/macos/prompts.js";
@@ -101,6 +101,64 @@ describe("CLI init on Windows controllers", () => {
   it("resolves the local username from USER, then USERNAME", () => {
     expect(defaultLocalUsername({ USER: "a", USERNAME: "b" })).toBe("a");
     expect(defaultLocalUsername({ USERNAME: "b" })).toBe("b");
+  });
+});
+
+describe("full access", () => {
+  const terminal = { stdinIsTTY: true, stdoutIsTTY: true, platform: "linux" as const };
+  const initMac = ["init", "--target", "mini", "--host", "192.168.1.25", "--user", "omar"];
+
+  it.each([
+    ["y", "full-access"],
+    ["", "owner-approved"],
+  ])("asks once during init, and the answer %j sets %s for that Mac only", async (answer, mode) => {
+    const { io } = capture();
+    let asked = 0;
+    const ask = async () => {
+      asked++;
+      return answer;
+    };
+    await runCli(initMac, { ...io, ...terminal, ask });
+    await runCli(initMac, { ...io, ...terminal, ask });
+    expect(asked).toBe(1);
+    expect(policyModeFor(loadConfig(), "mini")).toBe(mode);
+    expect(loadConfig().policyMode).toBe("owner-approved");
+  });
+
+  it("switches one Mac with `policy`, keeps its other settings, and applies to it alone", async () => {
+    saveConfig(
+      T3NoKVMConfigSchema.parse({
+        defaultTarget: "mini",
+        targets: {
+          mini: { id: "mini", mode: "ssh", host: "10.0.0.7", macAddress: "aa:bb:cc:dd:ee:ff" },
+          laptop: { id: "laptop", mode: "ssh", host: "10.0.0.8" },
+        },
+      }),
+    );
+    const { out, io } = capture();
+    await runCli(["policy", "full-access"], { ...io, ...terminal });
+    expect(out).toEqual(["mini: full-access"]);
+    expect(policyModeFor(loadConfig(), "laptop")).toBe("owner-approved");
+    await runCli(initMac, { ...io, ...terminal });
+    expect(loadConfig().targets["mini"]).toMatchObject({
+      policyMode: "full-access",
+      macAddress: "aa:bb:cc:dd:ee:ff",
+    });
+  });
+
+  it("does not let an agent without a terminal give itself full access", async () => {
+    const { io } = capture();
+    const agent = { ...io, ...terminal, stdinIsTTY: false, stdoutIsTTY: false };
+    await runCli(initMac, agent);
+    for (const args of [["policy", "full-access"], [...initMac, "--policy", "autonomous-lab"]]) {
+      await expect(runCli(args, agent)).rejects.toThrow(/require an interactive TTY/);
+    }
+    expect(policyModeFor(loadConfig(), "mini")).toBe("owner-approved");
+  });
+
+  it("rejects an unknown mode by name", async () => {
+    const { io } = capture();
+    await expect(runCli(["policy", "yolo"], io)).rejects.toThrow(/Unknown policy mode "yolo"/);
   });
 });
 

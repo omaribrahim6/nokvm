@@ -13,6 +13,7 @@ import {
   getOwnerPublicKeyPath,
   getSystemKillSwitchPath,
   loadConfig,
+  policyModeFor,
   resolveTarget,
 } from "../config/store.js";
 import {
@@ -202,9 +203,9 @@ function sanitizeSecurityWarnings(warnings: string[]): string[] {
   return safe;
 }
 
-function createPolicy(config: T3NoKVMConfig): PolicyEngine {
+function createPolicy(config: T3NoKVMConfig, targetId: string): PolicyEngine {
   return new PolicyEngine(
-    config.policyMode,
+    policyModeFor(config, targetId),
     getKillSwitchPath(config),
     getLeasesPath(config),
     {
@@ -237,7 +238,7 @@ export function createNoKvmMcpServer(options: CreateServerOptions = {}): McpServ
   } {
     const config = getConfig();
     const target = resolveTarget(config, targetId);
-    const policy = createPolicy(config);
+    const policy = createPolicy(config, target.id);
     const audit = new AuditLogger(getAuditLogPath(config));
 
     const decision = policy.evaluate(capability, target.id);
@@ -279,8 +280,7 @@ export function createNoKvmMcpServer(options: CreateServerOptions = {}): McpServ
       {
         actor,
         exec,
-        policy: createPolicy(config),
-        policyMode: config.policyMode,
+        policy: createPolicy(config, exec.target.id),
         audit: new AuditLogger(getAuditLogPath(config)),
         inspectPrompts: options.inspectPrompts,
         inspectFocus: options.inspectFocus,
@@ -299,7 +299,7 @@ export function createNoKvmMcpServer(options: CreateServerOptions = {}): McpServ
       target: z.string().optional().describe("Configured target Mac ID (defaults to config.defaultTarget)"),
     },
     async ({ target }) => {
-      const { config, exec, policy } = guard("observe", "mac_status", target);
+      const { exec, policy } = guard("observe", "mac_status", target);
       const [health, keychain, filevault, prompts] = await Promise.all([
         inspectMacHealth(exec),
         getKeychainStatus(exec).catch((e) => ({ error: String(e) })),
@@ -314,7 +314,7 @@ export function createNoKvmMcpServer(options: CreateServerOptions = {}): McpServ
             text: JSON.stringify(
               {
                 target: exec.target.id,
-                policyMode: config.policyMode,
+                policyMode: policy.mode,
                 killSwitchActive: policy.isKilled(),
                 activeLeases: policy.listActiveLeases(),
                 leasesIntegrity: policy.verifyLeasesIntegrity(),
@@ -910,7 +910,8 @@ export function createNoKvmMcpServer(options: CreateServerOptions = {}): McpServ
 /** Unreadable configuration counts as killed. */
 function isKilledNow(): boolean {
   try {
-    return createPolicy(loadConfig()).isKilled();
+    const config = loadConfig();
+    return createPolicy(config, config.defaultTarget).isKilled();
   } catch {
     return true;
   }
