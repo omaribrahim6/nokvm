@@ -10,6 +10,9 @@ nokvm() { node dist/cli.js "$@" --target ci; }
 sed -i '' 's/if (offered.includes(SEC_APPLE_DH) /if (!offered /' dist/rfb/client.js; grep 'if (!offered' dist/rfb/client.js
 say "screen sharing with a throwaway VNC password"
 PW="$(openssl rand -hex 4)"
+for s in kTCCServicePostEvent kTCCServiceScreenCapture; do
+  sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "INSERT OR REPLACE INTO access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier,flags) VALUES ('$s','com.apple.screensharing.agent',0,2,4,1,'UNUSED',0);" && echo "granted $s"
+done
 sudo launchctl enable system/com.apple.screensharing
 sudo /System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart -activate -configure -access -on -clientopts -setvnclegacy -vnclegacy yes -setvncpw -vncpw "$PW" -users "$(id -un)" -privs -all -restart -agent 2>&1 | tail -1
 sleep 4
@@ -59,7 +62,7 @@ make_app FakeApp
 
 say "enroll"
 nokvm app-login add --name real --app "$HOME/RealApp.app" < /dev/null
-script -q /dev/null node dist/cli.js app-login add --name real --app "$HOME/RealApp.app" --target ci
+script -q /dev/null node dist/cli.js app-login add --name real --app "$HOME/RealApp.app" --password-file "$C/ci.real.secret" --target ci
 for b in "/Applications/Safari.app" "/Applications/Google Chrome.app" "/Applications/Firefox.app"; do
   echo "-- $b"; script -q /dev/null node dist/cli.js app-login add --name web --app "$b" --target ci
 done
