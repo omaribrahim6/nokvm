@@ -15,8 +15,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-26, part: diag.sh ready }
-          - { os: macos-15, part: diag.sh ready }
+          - { os: macos-26, part: probe.sh second login }
+          - { os: macos-26, part: desktop.sh many }
+          - { os: macos-26, part: desktop.sh special }
+          - { os: macos-15, part: probe.sh second login }
+          - { os: macos-15, part: desktop.sh many }
+          - { os: macos-15, part: desktop.sh special }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

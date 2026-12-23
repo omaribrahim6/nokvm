@@ -17,6 +17,7 @@ All notable changes to `t3nokvm` will be documented in this file.
 - Prompt and focus inspection run in parallel before each input action.
 
 ### Fixed
+- **First click or key lost on macOS 26**: macOS 26 ignores input for the first 2 seconds of a Screen Sharing connection, so one-shot commands such as `t3nokvm click` and `t3nokvm type` did nothing there. t3nokvm now waits before the first input of a connection. macOS 15 is not affected and does not wait.
 - **Several users logged in to one Mac**: the lock state and the focused password field could be read from another user's session. They now come from the user t3nokvm signs in as.
 - **`doctor` signs in to Screen Sharing**: it passed with no saved password or a wrong one, and the first real command then failed. It now fails with the reason.
 - **First setup**: `init` prints a password command that works in bash, zsh and sh and never leaves the file readable by others. SSH errors now name the fix, such as `ssh-copy-id`, and the README covers the SSH key and password steps.

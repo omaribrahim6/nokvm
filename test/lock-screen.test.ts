@@ -34,6 +34,7 @@ describe("unlocking the lock screen", () => {
   function unlock(lockStates: boolean[], restoreMachineState: string) {
     const { exec } = macWithPassword();
     const client = {
+      waitUntilInputWorks: vi.fn(async () => undefined),
       typeText: vi.fn(async () => undefined),
       pressShortcut: vi.fn(async () => undefined),
       confirmInput: vi.fn(async () => undefined),

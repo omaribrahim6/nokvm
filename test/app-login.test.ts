@@ -56,7 +56,11 @@ function mac(checks: ExecResult[], focus?: Record<string, unknown>) {
     }
     return checks.length > 1 ? checks.shift()! : checks[0]!;
   });
-  const client = { typeText: vi.fn(async () => undefined), pressShortcut: vi.fn(async () => undefined) };
+  const client = {
+    waitUntilInputWorks: vi.fn(async () => void scripts.push("wait")),
+    typeText: vi.fn(async () => undefined),
+    pressShortcut: vi.fn(async () => undefined),
+  };
   vi.spyOn(exec, "withRfb").mockImplementation((fn) => fn(client as unknown as RfbClient));
   return { exec, client, scripts };
 }
@@ -69,6 +73,13 @@ describe("performAppLogin", () => {
     expect(client.pressShortcut).toHaveBeenCalledWith("return");
     expect(scripts[0]).toContain(REQUIREMENT);
     expect(JSON.stringify(result) + scripts.join()).not.toContain("hunter2");
+  });
+
+  it("does not wait for the Mac between the last check and typing", async () => {
+    const { exec, scripts } = mac([ok("verified 42\n")]);
+    await performAppLogin(exec, { name: "vpn" });
+    expect(scripts.at(-2)).toBe("wait");
+    expect(scripts.at(-1)).toContain(REQUIREMENT);
   });
 
   it("can leave the form unsubmitted", async () => {
