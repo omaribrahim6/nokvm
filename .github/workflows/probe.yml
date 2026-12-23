@@ -15,7 +15,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-15, macos-26]
-        part: [basic, many, special]
+        part: [desktop.sh basic, desktop.sh many, desktop.sh special, probe.sh second login]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -23,7 +23,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: bash .github/desktop.sh ${{ matrix.part }}
+      - run: bash .github/${{ matrix.part }}
       - if: always()
         uses: actions/upload-artifact@v4
         with:
