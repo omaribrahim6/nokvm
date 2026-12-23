@@ -68,7 +68,7 @@ nokvm app-login
 SECRET="Pa55-$(openssl rand -hex 4)"
 (umask 077; printf '%s\n' "$SECRET" > "$C/ci.real.secret")
 
-try() { nokvm app-login fill --name real 2>&1 | tail -6; sleep 1; echo "RealApp received: $(sed "s/$SECRET/<the saved password>/" /tmp/RealApp.out 2>/dev/null || echo nothing)"; echo "FakeApp received: $(sed "s/$SECRET/<the saved password>/" /tmp/FakeApp.out 2>/dev/null || echo nothing)"; rm -f /tmp/RealApp.out /tmp/FakeApp.out; }
+try() { echo "in front: $(lsappinfo info -only name "$(lsappinfo front)")"; nokvm app-login fill --name real 2>&1 | tail -6; sleep 1; echo "RealApp received: $(sed "s/$SECRET/<the saved password>/" /tmp/RealApp.out 2>/dev/null || echo nothing)"; echo "FakeApp received: $(sed "s/$SECRET/<the saved password>/" /tmp/FakeApp.out 2>/dev/null || echo nothing)"; rm -f /tmp/RealApp.out /tmp/FakeApp.out; }
 start() { pkill -x RealApp; pkill -x FakeApp; sleep 1; open "$@"; sleep 3; }
 
 say "right app, password field: must type"
