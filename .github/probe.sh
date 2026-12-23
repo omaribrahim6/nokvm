@@ -1,31 +1,23 @@
 #!/usr/bin/env bash
-# Throwaway probe: learns what a GitHub macOS runner lets us observe about permission prompts.
+# Throwaway probe 2: what do permission prompts look like, and what does macOS log when one is answered?
 set -uo pipefail
 mkdir -p probe-out
 O="$PWD/probe-out"
 say() { echo; echo "=== $*"; }
 
-say "host"
-sw_vers; id -un; stat -f %Su /dev/console; id -Gn
-
-say "screen sharing"
-PW="$(openssl rand -hex 12)"
-OLDPW="$(sudo cat /etc/kcpassword 2>/dev/null | wc -c)"
-echo "kcpassword bytes: $OLDPW"
-sudo dscl . -passwd "/Users/$(id -un)" "$PW" && echo "password set" || echo "password NOT set"
+say "screen sharing with a throwaway VNC password"
+PW="$(openssl rand -hex 4)"
 sudo launchctl enable system/com.apple.screensharing
-sudo launchctl bootstrap system /System/Library/LaunchDaemons/com.apple.screensharing.plist 2>&1 | head -2
-sudo /System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart -activate -configure -access -on -users "$(id -un)" -privs -all -restart -agent 2>&1 | tail -5
-sleep 3
-nc -z 127.0.0.1 5900 && echo "5900 open" || echo "5900 closed"
-
+sudo /System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart -activate -configure -access -on -clientopts -setvnclegacy -vnclegacy yes -setvncpw -vncpw "$PW" -users "$(id -un)" -privs -all -restart -agent 2>&1 | tail -3
+sleep 4
 mkdir -p "$HOME/.config/t3nokvm"
 (umask 077; printf '%s\n' "$PW" > "$HOME/.config/t3nokvm/ci.secret")
-node dist/cli.js init --target ci --host 127.0.0.1 --user "$(id -un)" --policy autonomous-lab --password-file "$HOME/.config/t3nokvm/ci.secret"
-node dist/cli.js doctor --target ci
-node dist/cli.js screenshot --target ci --out "$O/01-desktop.png"
+node dist/cli.js init --target ci --host 127.0.0.1 --user "$(id -un)" --policy autonomous-lab --password-file "$HOME/.config/t3nokvm/ci.secret" --rfb-allow-insecure-auth true > /dev/null
+node dist/cli.js screenshot --target ci --out "$O/00-desktop.png"
 
-say "sample app"
+(cd native/macos-helper && swift build -c release 2>&1 | tail -1)
+HELPER="$PWD/native/macos-helper/.build/release/t3nokvm-macos"
+
 APP="$HOME/ProbeApp.app"
 mkdir -p "$APP/Contents/MacOS"
 cat > "$APP/Contents/Info.plist" <<'EOF'
@@ -38,96 +30,77 @@ cat > "$APP/Contents/Info.plist" <<'EOF'
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>NSContactsUsageDescription</key><string>Probe contacts</string>
 <key>NSRemindersFullAccessUsageDescription</key><string>Probe reminders</string>
-<key>NSCalendarsFullAccessUsageDescription</key><string>Probe calendars</string>
+<key>NSCalendarsFullAccessUsageDescription</key><string>Probe calendars with a much longer explanation that has to wrap over several lines in the prompt</string>
 <key>NSMicrophoneUsageDescription</key><string>Probe microphone</string>
+<key>NSCameraUsageDescription</key><string>Probe camera</string>
+<key>NSPhotoLibraryUsageDescription</key><string>Probe photos</string>
+<key>NSAppleEventsUsageDescription</key><string>Probe automation</string>
+<key>NSLocationUsageDescription</key><string>Probe location</string>
 </dict></plist>
 EOF
 cat > /tmp/probe.swift <<'EOF'
 import AppKit
 import AVFoundation
 import Contacts
+import CoreGraphics
+import CoreLocation
+import EventKit
+import Photos
 let app = NSApplication.shared
 app.setActivationPolicy(.regular)
-let w = NSWindow(contentRect: NSRect(x: 200, y: 200, width: 420, height: 260), styleMask: [.titled], backing: .buffered, defer: false)
+let w = NSWindow(contentRect: NSRect(x: 40, y: 40, width: 300, height: 120), styleMask: [.titled], backing: .buffered, defer: false)
 w.title = "ProbeApp"
-let field = NSSecureTextField(frame: NSRect(x: 40, y: 100, width: 300, height: 24))
-w.contentView!.addSubview(field)
 w.makeKeyAndOrderFront(nil)
-w.makeFirstResponder(field)
 app.activate(ignoringOtherApps: true)
-func note(_ s: String) { let p = "/tmp/probeapp.log"; let h = FileHandle(forWritingAtPath: p) ?? { FileManager.default.createFile(atPath: p, contents: nil); return FileHandle(forWritingAtPath: p)! }(); h.seekToEndOfFile(); h.write((s + "\n").data(using: .utf8)!) }
-if CommandLine.arguments.contains("--no-prompts") { note("quiet") } else {
-  CNContactStore().requestAccess(for: .contacts) { ok, _ in
-    note("contacts=\(ok)")
-    AVCaptureDevice.requestAccess(for: .audio) { ok in note("mic=\(ok)") }
+func note(_ s: String) { let p = "/tmp/probeapp.log"; if !FileManager.default.fileExists(atPath: p) { FileManager.default.createFile(atPath: p, contents: nil) }; let h = FileHandle(forWritingAtPath: p)!; h.seekToEndOfFile(); h.write((s + "\n").data(using: .utf8)!) }
+let what = CommandLine.arguments.last ?? ""
+DispatchQueue.global().async {
+  switch what {
+  case "contacts": CNContactStore().requestAccess(for: .contacts) { ok, _ in note("\(what)=\(ok)") }
+  case "calendar": EKEventStore().requestFullAccessToEvents { ok, _ in note("\(what)=\(ok)") }
+  case "reminders": EKEventStore().requestFullAccessToReminders { ok, _ in note("\(what)=\(ok)") }
+  case "mic": AVCaptureDevice.requestAccess(for: .audio) { ok in note("\(what)=\(ok)") }
+  case "camera": AVCaptureDevice.requestAccess(for: .video) { ok in note("\(what)=\(ok)") }
+  case "photos": PHPhotoLibrary.requestAuthorization(for: .readWrite) { s in note("\(what)=\(s.rawValue)") }
+  case "desktop": let r = try? FileManager.default.contentsOfDirectory(atPath: NSHomeDirectory() + "/Desktop"); note("\(what)=\(r != nil)")
+  case "automation": var e: NSDictionary?; NSAppleScript(source: "tell application \"Finder\" to get name of home")?.executeAndReturnError(&e); note("\(what)=\(e == nil)")
+  case "screen": note("\(what)=\(CGRequestScreenCaptureAccess())")
+  case "accessibility": note("\(what)=\(AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary))")
+  default: note("none")
   }
 }
 app.run()
 EOF
-swiftc -o "$APP/Contents/MacOS/ProbeApp" /tmp/probe.swift 2>&1 | tail -5
-codesign -s - --force "$APP"
-codesign -dv "$APP" 2>&1 | head -8
+swiftc -o "$APP/Contents/MacOS/ProbeApp" /tmp/probe.swift 2>&1 | grep error
+codesign -s - --force "$APP" 2>/dev/null
 
 JXA="$(node -e 'const s=require("fs").readFileSync("src/macos/prompts.ts","utf8");process.stdout.write(s.split("LIST_WINDOWS_JXA = `")[1].split("`;")[0])')"
-windows() { /usr/bin/osascript -l JavaScript -e "$JXA"; }
+prompts() { /usr/bin/osascript -l JavaScript -e "$JXA" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.stringify(JSON.parse(s).filter(w=>w.onScreen&&w.layer>0&&!/Window Server|Dock|Control Cent|SystemUIServer|Spotlight|TextInput|NotificationCenter$/.test(w.ownerName)||/UserNotificationCenter/.test(w.ownerName)).map(w=>({o:w.ownerName,p:w.ownerPath,l:w.layer,b:w.bounds})))))'; }
+ask() { rm -f /tmp/probeapp.log; pkill -x ProbeApp; sleep 0.5; tccutil reset All dev.example.probeapp >/dev/null 2>&1; START="$(date '+%Y-%m-%d %H:%M:%S')"; open "$APP" --args "$1"; sleep 4; }
+outcome() { sleep 2; echo "app: $(cat /tmp/probeapp.log 2>/dev/null || echo '(no answer)')"; /usr/bin/log show --start "$START" --style compact --predicate 'process == "tccd" AND (eventMessage BEGINSWITH "AUTHREQ_PROMPTING" OR eventMessage BEGINSWITH "AUTHREQ_RESULT")' 2>/dev/null > /tmp/t.log; node -e '
+const l=require("fs").readFileSync("/tmp/t.log","utf8").split("\n");const ids=new Set(l.filter(x=>/PROMPTING.*probeapp/.test(x)).map(x=>/msgID=([\d.]+)/.exec(x)[1]));
+for(const x of l){const m=/msgID=([\d.]+)/.exec(x);if(m&&ids.has(m[1]))console.log("  "+x.slice(0,330))}'; }
 
-say "tcc allow/deny through Screen Sharing"
-(/usr/bin/log stream --level debug --style compact --predicate 'process == "tccd" AND eventMessage BEGINSWITH "AUTHREQ"' > "$O/tcc.log" 2>&1 &)
-(/usr/bin/log stream --level debug --style compact --predicate 'process == "authd" OR process == "SecurityAgent"' > "$O/authd.log" 2>&1 &)
-sleep 3
-for pass in left right; do
-  rm -f /tmp/probeapp.log
-  pkill -x ProbeApp; tccutil reset All dev.example.probeapp
-  open "$APP"
-  for n in 1 2 3; do
-    sleep 5
-    windows > "$O/windows-$pass-$n.json"
-    node dist/cli.js screenshot --target ci --out "$O/tcc-$pass-$n.png"
-    B="$(node -e '
-      const w=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).filter(x=>x.onScreen&&/UserNotificationCenter|universalAccess|CoreServicesUIAgent/.test(x.ownerName));
-      console.error(JSON.stringify(w));
-      if(w[0]){const b=w[0].bounds;console.log(Math.round(b.x+b.width*(process.argv[2]==="left"?0.27:0.73)),Math.round(b.y+b.height-30))}' "$O/windows-$pass-$n.json" "$pass")"
-    echo "$pass $n click at: $B"
-    [ -z "$B" ] && continue
-    set -- $B
-    node dist/cli.js click --x "$1" --y "$2" --target ci
+for what in contacts calendar reminders mic camera photos desktop automation screen accessibility; do
+  say "$what: left, then right"
+  for side in left right; do
+    ask "$what"
+    prompts | tee /tmp/w.json
+    [ "$side" = left ] && node dist/cli.js screenshot --target ci --out "$O/$what.png" > /dev/null
+    [ "$side" = left ] && "$HELPER" inspect-prompts
+    P="$(node -e '
+      const w=JSON.parse(require("fs").readFileSync("/tmp/w.json","utf8")).find(x=>/UserNotificationCenter|universalAccess|CoreServicesUIAgent/.test(x.o));
+      if(w){const b=w.b;console.log(Math.round(b.x+b.width*(process.argv[1]==="left"?0.27:0.73)),Math.round(b.y+b.height-30))}' "$side")"
+    [ -z "$P" ] && { outcome; continue; }
+    set -- $P
+    node dist/cli.js click --x "$1" --y "$2" --target ci > /dev/null
+    echo "clicked $side ($1,$2)"; outcome
   done
-  sleep 2
-  echo "app says ($pass):"; cat /tmp/probeapp.log
 done
 
-say "tcc log"; tail -c 6000 "$O/tcc.log"
-say "log show as this user"
-/usr/bin/log show --last 2m --style compact --info --debug --predicate 'process == "tccd" AND eventMessage BEGINSWITH "AUTHREQ_PROMPTING"' 2>&1 | tail -5
-
-say "admin prompt requester"
-cat > /tmp/admin.plist <<'EOF'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict><key>Label</key><string>dev.example.admin</string><key>RunAtLoad</key><true/>
-<key>ProgramArguments</key><array><string>/usr/bin/osascript</string><string>-e</string>
-<string>do shell script "id -un > /tmp/admin.out" with prompt "probe" with administrator privileges</string></array></dict></plist>
-EOF
-launchctl bootstrap "gui/$(id -u)" /tmp/admin.plist
-sleep 5
-windows | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.stringify(JSON.parse(s).filter(w=>w.onScreen&&/SecurityAgent/.test(w.ownerName)))))'
-node dist/cli.js screenshot --target ci --out "$O/admin.png"
-node dist/cli.js unlock --target ci
-sleep 3
-echo "admin.out: $(cat /tmp/admin.out 2>&1)"
-say "authd log"; grep -iE "osascript|evaluat|authoriz|client" "$O/authd.log" | tail -25
-say "log show authd"
-/usr/bin/log show --last 1m --style compact --predicate 'process == "authd"' 2>&1 | tail -12
-
-say "third-party password field"
-pkill -x ProbeApp; open "$APP" --args --no-prompts; sleep 4
-ioreg -n Root -d1 -w0 | grep -o '"kCGSSessionSecureInputPID"=[0-9]*'
-pgrep -x ProbeApp
-lsappinfo info -only pid "$(lsappinfo front)"
-node dist/cli.js screenshot --target ci --out "$O/secure-field.png"
-P="$(pgrep -x ProbeApp)"
-codesign -dv "$P" 2>&1 | head -8
-codesign --verify -R='identifier "dev.example.probeapp"' "$P"; echo "verify by pid exit $?"
-codesign -d -r- /Applications/Safari.app 2>&1 | tail -2
-for a in "/Applications/Google Chrome.app" "/Applications/Firefox.app"; do [ -d "$a" ] && codesign -d -r- "$a" 2>&1 | tail -1; done
+for key in return escape; do
+  say "contacts answered with $key"
+  ask contacts; node dist/cli.js key --shortcut "$key" --target ci > /dev/null; outcome
+done
+pkill -x ProbeApp
 exit 0
