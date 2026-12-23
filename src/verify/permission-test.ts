@@ -89,6 +89,12 @@ async function runChoice(
   opts: { outputDir: string; waitMs: number },
 ): Promise<PermissionRun> {
   await runningPids(exec, app.bundleId, "quit");
+<<<<<<< HEAD
+=======
+  if (await findPermissionPrompt(exec)) {
+    throw new Error("Another permission prompt is already open on the Mac. Answer it first, then run the test again.");
+  }
+>>>>>>> feat/permission-testing
   await resetPermissions(exec, app.bundleId);
   const since = await macTime(exec);
   await run(exec, `open ${shellQuote(app.path)}`, `Could not open ${app.path}`);

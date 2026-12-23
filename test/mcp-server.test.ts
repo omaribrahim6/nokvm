@@ -62,6 +62,7 @@ describe("T3NoKVM T3 Code MCP Server", () => {
       "mac_screenshot",
       "mac_scroll",
       "mac_status",
+      "mac_test_permissions",
       "mac_type",
       "mac_unlock_session",
       "mac_verify_prompts",
