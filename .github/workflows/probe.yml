@@ -15,7 +15,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-15, macos-26]
-        part: [console login, console permissions, console special, second login]
+        part: [why, reset, switch]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -23,7 +23,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: bash .github/probe.sh ${{ matrix.part }}
+      - run: bash .github/desktop.sh ${{ matrix.part }}
       - if: always()
         uses: actions/upload-artifact@v4
         with:
