@@ -116,24 +116,28 @@ export async function answerPermissionPrompt(
     throw new Error("This permission can only be allowed in System Settings.");
   }
   const since = opts.since ?? (await macTime(exec, 10));
-  const request = (await readPermissionRequests(exec, since)).filter((r) => r.answer === null).at(-1);
-  if (!request) {
+  const waiting = (await readPermissionRequests(exec, since)).filter((r) => r.answer === null);
+  if (waiting.length === 0) {
     throw new Error("A prompt is open, but macOS logged no app asking for a permission in the last 10 minutes. Take a screenshot to see what it is.");
   }
-  if (opts.app && request.app !== opts.app) {
-    throw new Error(`The open prompt is for ${request.app}, not ${opts.app}. Answer it first.`);
+  const other = opts.app && waiting.find((r) => r.app !== opts.app);
+  if (other) {
+    throw new Error(`${other.app} is waiting for a permission too, so the open prompt may not be for ${opts.app}. Answer it first.`);
   }
 
   await performClick(exec, { ...findPermissionButton(prompt, opts.choice), isProtectedContext: true });
   const deadline = Date.now() + ANSWER_TIMEOUT_MS;
   while (Date.now() < deadline) {
-    const { answer } = (await readPermissionRequests(exec, since)).find((r) => r.id === request.id) ?? {};
-    if (answer) {
-      return { app: request.app, service: request.service, choice: opts.choice, recorded: answer };
+    // Several requests can wait at once, and macOS does not log which one the open prompt is for.
+    const answered = (await readPermissionRequests(exec, since)).find(
+      (r) => r.answeredByUser && waiting.some((w) => w.id === r.id),
+    );
+    if (answered?.answer) {
+      return { app: answered.app, service: answered.service, choice: opts.choice, recorded: answered.answer };
     }
     await new Promise((r) => setTimeout(r, 500));
   }
   throw new Error(
-    `Clicked, but macOS recorded no answer to ${request.app}'s request for ${request.service}. Take a screenshot to see what is on screen.`,
+    `Clicked, but macOS recorded no answer from ${waiting.map((r) => `${r.app} (${r.service})`).join(", ")}. Take a screenshot to see what is on screen.`,
   );
 }
