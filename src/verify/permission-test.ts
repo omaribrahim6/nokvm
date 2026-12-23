@@ -229,7 +229,7 @@ export function formatPermissionReport(report: PermissionTestReport): string {
   ];
   for (const r of report.runs) {
     lines.push("", `## ${CHOICE_TEXT[r.choice]}`, "");
-    if (r.permissions.length === 0) lines.push("The app asked for no permission.");
+    if (r.permissions.length === 0) lines.push("No permission prompt appeared.");
     else lines.push("| Permission | macOS recorded | Result | Prompt |", "| --- | --- | --- | --- |");
     for (const p of r.permissions) {
       lines.push(
