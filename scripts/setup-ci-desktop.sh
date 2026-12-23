@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Gives a throwaway macOS CI machine a desktop that t3nokvm can control, as the target "ci".
 #
-# It creates a test user with a random password and signs in to Screen Sharing as that user, for
-# which macOS opens a separate desktop next to the runner's own. Works on GitHub-hosted macos-15 and
-# macos-26 runners. Usage: scripts/setup-ci-desktop.sh
+# It creates a test user with a random password and signs that user in at the machine's own screen.
+# On any other desktop macOS closes permission prompts at once. The runner's session keeps running
+# in the background. Works on GitHub-hosted macos-15 and macos-26 runners.
+# Usage: scripts/setup-ci-desktop.sh
 set -euo pipefail
 
 if [ "${CI:-}" != "true" ]; then
@@ -69,14 +70,32 @@ cat > "$CONFIG_DIR/config.json" <<EOF
 }
 EOF
 
-# The first connection signs the test user in; its desktop needs a moment to appear.
-for _ in $(seq 1 12); do
-  node "$ROOT/dist/cli.js" screenshot --target ci --out "$(mktemp -d)/first.png" >/dev/null 2>&1 || true
+# Shows a login window that asks for a name, on the machine's own screen.
+sudo defaults write /Library/Preferences/com.apple.loginwindow SHOWFULLNAME -bool true
+python3 -c 'import ctypes; ctypes.CDLL("/System/Library/PrivateFrameworks/login.framework/login").SACSwitchToLoginWindow()'
+sleep 3
+
+ROOT="$ROOT" TEST_USER="$TEST_USER" node --input-type=module <<'EOF'
+const { loadConfig } = await import(`${process.env.ROOT}/dist/config/store.js`);
+const { resolveSecret } = await import(`${process.env.ROOT}/dist/security/secrets.js`);
+const { openRfbConnection } = await import(`${process.env.ROOT}/dist/transport/target.js`);
+const target = loadConfig().targets.ci;
+const { client, close } = await openRfbConnection(target);
+await client.captureRawFrame();
+await client.typeText(process.env.TEST_USER, 40);
+await client.pressShortcut("tab");
+await client.typeText(resolveSecret(target.loginPasswordRef, "test user"), 40);
+await client.pressShortcut("return");
+await client.confirmInput();
+close();
+EOF
+
+for _ in $(seq 1 30); do
   if ssh -o BatchMode=yes "$TEST_USER@$HOST" 'pgrep -u "$(id -u)" -x Dock' >/dev/null; then
     echo "The desktop of $TEST_USER is ready. Control it with \`t3nokvm --target ci\`."
     exit 0
   fi
-  sleep 5
+  sleep 2
 done
 echo "The desktop of $TEST_USER did not appear within a minute." >&2
 exit 1

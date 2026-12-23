@@ -20,6 +20,8 @@ export interface PermissionResult {
   /** "no-prompt" when macOS closed the prompt by itself before it could be answered. */
   status: "pass" | "fail" | "manual" | "no-prompt";
   screenshot?: string;
+  /** Which macOS process showed the prompt, and its size in points. */
+  prompt?: { process: string; width: number; height: number };
 }
 
 export interface PermissionRun {
@@ -94,19 +96,20 @@ async function runChoice(
   const permissions: PermissionResult[] = [];
   let deadline = Date.now() + opts.waitMs;
   while (Date.now() < deadline) {
-    const prompt = await findPermissionPrompt(exec);
-    if (prompt) {
+    const found = await findPermissionPrompt(exec);
+    if (found) {
+      const prompt = { process: found.ownerName, width: found.bounds.width, height: found.bounds.height };
       const screenshot = await saveScreenshot(exec, opts.outputDir, `${choice}-${permissions.length + 1}.png`);
       deadline = Date.now() + opts.waitMs;
-      if (prompt.ownerName === SETTINGS_PROMPT) {
-        await closeSettingsPrompt(exec, prompt);
-        permissions.push({ service: "See screenshot", recorded: "nothing", status: "manual", screenshot });
+      if (found.ownerName === SETTINGS_PROMPT) {
+        await closeSettingsPrompt(exec, found);
+        permissions.push({ service: "See screenshot", recorded: "nothing", status: "manual", screenshot, prompt });
         await new Promise((r) => setTimeout(r, 1500));
         continue;
       }
       const { service, recorded } = await answerPermissionPrompt(exec, { choice, app: app.bundleId, since });
       const matches = choice === "deny" ? recorded === "denied" : recorded !== "denied";
-      permissions.push({ service, recorded, status: matches ? "pass" : "fail", screenshot });
+      permissions.push({ service, recorded, status: matches ? "pass" : "fail", screenshot, prompt });
       deadline = Date.now() + opts.waitMs;
     }
     await new Promise((r) => setTimeout(r, 500));

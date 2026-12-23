@@ -151,6 +151,7 @@ describe("runPermissionTest", () => {
       ["deny", "Microphone denied", "Camera denied"],
       ["allow", "Microphone allowed", "Camera allowed"],
     ]);
+    expect(report.runs[0]?.permissions[0]?.prompt).toEqual({ process: "UserNotificationCenter", width: 260, height: 220 });
     expect(scripts.at(-1)).toContain(`tccutil reset All '${APP}'`);
     expect(existsSync(join(dir, "out", "deny-1.png"))).toBe(true);
     expect(readFileSync(markdownPath, "utf8")).toContain("| Camera | allowed | pass | [screenshot](allow-2.png) |");
