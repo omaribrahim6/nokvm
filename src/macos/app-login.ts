@@ -1,7 +1,8 @@
 import { resolveSecret } from "../security/secrets.js";
 import { shellQuote, type TargetExecutor } from "../transport/target.js";
 import type { InputResult } from "./backends.js";
-import { inspectFocus, SECURE_INPUT_PID_COMMAND } from "./prompts.js";
+import { inspectFocus } from "./prompts.js";
+import { SCREEN_LOCKED_TEST, SECURE_INPUT_PID_COMMAND } from "./session.js";
 
 const OPENS_WEB_LINKS = "OPENS_WEB_LINKS";
 
@@ -37,7 +38,7 @@ export async function readAppRequirement(exec: TargetExecutor, appPath: string):
   return requirement;
 }
 
-/** Succeeds only while the app in front is the enrolled one and one of its password fields has focus. */
+/** Succeeds only while the enrolled app is in front, on an unlocked screen, with a password field focused. */
 async function verifyAppPasswordField(
   exec: TargetExecutor,
   name: string,
@@ -45,6 +46,7 @@ async function verifyAppPasswordField(
 ): Promise<void> {
   const res = await exec.execShell(
     [
+      `if ${SCREEN_LOCKED_TEST}; then echo "the screen is locked"; exit 1; fi`,
       `pid=$(${SECURE_INPUT_PID_COMMAND})`,
       `[ -n "$pid" ] || { echo "no password field has focus"; exit 1; }`,
       `[ "$(lsappinfo info -only pid "$(lsappinfo front)")" = "\\"pid\\"=$pid" ] || { echo "the password field is not in the app in front"; exit 1; }`,

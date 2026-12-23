@@ -78,6 +78,7 @@ describe("performAppLogin", () => {
   });
 
   it.each([
+    ["the screen is locked", [refused("the screen is locked\n")]],
     ["another app holds the password field", [refused("the password field belongs to another app: /tmp/evil\n")]],
     ["the field changes hands just before typing", [ok("verified 42\n"), refused("the password field is not in the app in front\n")]],
   ])("types nothing when %s", async (_name, checks) => {
