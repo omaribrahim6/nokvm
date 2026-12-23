@@ -125,6 +125,18 @@ outcome() { sleep 1.5; echo "app: $(mac 'cat /tmp/perm.log 2>/dev/null' | tr '\n
 const l=require("fs").readFileSync("/tmp/t.log","utf8").split("\n");const ids=new Set(l.filter(x=>/PROMPTING.*PermApp/.test(x)).map(x=>/msgID=([\d.]+)/.exec(x)[1]));
 for(const x of l){const m=/msgID=([\d.]+)/.exec(x);if(m&&ids.has(m[1]))console.log("  "+x.slice(0,260))}'; grep real /tmp/t.time; }
 
+cat > /tmp/keep.mjs <<EOF
+import { loadConfig } from "$PWD/dist/config/store.js";
+import { openRfbConnection } from "$PWD/dist/transport/target.js";
+const { client } = await openRfbConnection(loadConfig().targets.ci);
+console.log("viewer connected");
+for (;;) { await client.captureRawFrame(15000).catch((e) => console.log(String(e))); await new Promise((r) => setTimeout(r, 10000)); }
+EOF
+say "contacts with no viewer connected"
+ask contacts; prompts; outcome
+node /tmp/keep.mjs > "$O/keep.log" 2>&1 &
+KEEP=$!
+sleep 6; cat "$O/keep.log"
 for what in contacts calendar reminders mic camera photos desktop automation screen accessibility location notifications; do
   say "$what: left, then right"
   for side in left right; do
@@ -148,4 +160,5 @@ for key in return escape; do
   ask contacts; nokvm key --shortcut "$key" > /dev/null; outcome
 done
 mac "pkill -x PermApp"
+kill $KEEP; cat "$O/keep.log"
 exit 0

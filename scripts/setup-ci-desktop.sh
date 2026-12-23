@@ -27,6 +27,11 @@ sudo install -o "$TEST_USER" -g staff -m 600 "$HOME/.ssh/id_ed25519.pub" "/Users
 sudo systemsetup -setremotelogin on >/dev/null
 sudo dseditgroup -o edit -a "$TEST_USER" -t user com.apple.access_ssh 2>/dev/null || true
 sudo defaults write /Library/Preferences/com.apple.RemoteManagement RestoreMachineState -bool NO
+# macOS gives Screen Sharing these permissions when a person turns it on in System Settings, but not
+# when a script does. Without them the screen stays black and input is ignored.
+for service in kTCCServiceScreenCapture kTCCServicePostEvent; do
+  sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, indirect_object_identifier, flags) VALUES ('$service', 'com.apple.screensharing.agent', 0, 2, 4, 1, 'UNUSED', 0);"
+done
 sudo launchctl enable system/com.apple.screensharing
 sudo /System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart \
   -activate -configure -allowAccessFor -allUsers -access -on -privs -all -restart -agent >/dev/null
