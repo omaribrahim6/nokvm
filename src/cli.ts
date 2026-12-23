@@ -71,6 +71,7 @@ import {
 import { inspectTargetSecretWarnings, readSecretFile } from "./security/secrets.js";
 import { defaultLocalUsername, shellQuote, TargetExecutor } from "./transport/target.js";
 import { startWebUiServer } from "./ui/server.js";
+import { PERMISSION_TEST_WAIT_SECONDS, runPermissionTest } from "./verify/permission-test.js";
 import { runMacVerificationSuite } from "./verify/runner.js";
 import {
   requiredVerifyCapabilities,
@@ -391,6 +392,8 @@ Usage:
   t3nokvm unlock-filevault [--target <id>]   Unlock macOS 26+ Apple Silicon FileVault over strict-host-key SSH
   t3nokvm verify [--target <id>] [--out <dir>] [--scenarios <id,id>] [--include-destructive]
                                              Run empirical macOS prompt & capability verification suite
+  t3nokvm test-permissions --app <path to the .app on the Mac> [--wait <seconds>] [--out <dir>] [--target <id>]
+                                             Press Don't Allow, then Allow, on every permission prompt the app opens
   t3nokvm scenarios                          List all verification scenarios
   t3nokvm print-t3-config                    Print T3 Code MCP server registration payload (no password env vars)
   t3nokvm --version                          Print the installed t3nokvm version
@@ -1188,6 +1191,27 @@ export async function runCli(argv: string[], io: CliRuntimeIo = {}): Promise<voi
     for (const r of report.results) {
       stdout(`[${r.status.toUpperCase()}] ${r.id}: ${r.evidence}`);
     }
+    return;
+  }
+
+  if (cmd === "test-permissions") {
+    const app = flags.get("app") ?? positional[0];
+    if (!app) {
+      throw new Error("Missing --app. Pass the path of the app on the Mac, such as /Applications/Example.app.");
+    }
+    const waitSeconds = Number(flags.get("wait") ?? PERMISSION_TEST_WAIT_SECONDS);
+    if (!(waitSeconds >= 1 && waitSeconds <= 300)) {
+      throw new Error("Invalid --wait. Use 1 to 300 seconds.");
+    }
+    enforcePolicy("protected-prompt", "test-permissions", { app });
+    const { report, markdownPath } = await runPermissionTest(exec, {
+      app,
+      outputDir: flags.get("out") ?? `./permission-reports/${target.id}-${Date.now()}`,
+      waitSeconds,
+    });
+    stdout(readFileSync(markdownPath, "utf8"));
+    stdout(`Report and screenshots: ${dirname(markdownPath)}`);
+    if (!report.passed) process.exitCode = 1;
     return;
   }
 

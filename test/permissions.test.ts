@@ -1,0 +1,182 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TargetConfigSchema } from "../src/config/schema.js";
+import { answerPermissionPrompt, findPermissionButton, parsePermissionLog } from "../src/macos/permissions.js";
+import type { DetectedPrompt } from "../src/macos/prompts.js";
+import type { RfbClient } from "../src/rfb/client.js";
+import type { ExecResult } from "../src/transport/ssh.js";
+import { TargetExecutor } from "../src/transport/target.js";
+import { runPermissionTest } from "../src/verify/permission-test.js";
+
+const APP = "dev.example.PermApp";
+const ok = (stdout: string): ExecResult => ({ stdout, stderr: "", exitCode: 0 });
+
+const asked = (id: string, service: string, app = APP) =>
+  `2026-12-23 22:31:53.925 Df tccd[1891:442d] [com.apple.TCC:access] AUTHREQ_PROMPTING: msgID=${id}, service=kTCCService${service}, subject=Sub:{${app}}Resp:{TCCDProcess: identifier=${app}, pid=7319}`;
+const result = (id: string, value: number, reason: number) =>
+  `2026-12-23 22:31:54.969 Df tccd[1891:442d] [com.apple.TCC:access] AUTHREQ_RESULT: msgID=${id}, authValue=${value}, authReason=${reason}, authVersion=1, desired_auth=0, error=(null),`;
+
+let dir = "";
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "t3nokvm-permissions-"));
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+describe("parsePermissionLog", () => {
+  it("pairs each request with its answer", () => {
+    const log = [
+      asked("7319.3", "AddressBook"),
+      asked("7319.4", "Microphone"),
+      asked("7319.5", "Camera"),
+      result("7319.3", 0, 2),
+      result("7319.4", 2, 2),
+      result("1.1", 2, 4),
+    ].join("\n");
+    expect(parsePermissionLog(log)).toEqual([
+      { id: "7319.3", app: APP, service: "AddressBook", answer: "denied", answeredByUser: true },
+      { id: "7319.4", app: APP, service: "Microphone", answer: "allowed", answeredByUser: true },
+      { id: "7319.5", app: APP, service: "Camera", answer: null, answeredByUser: false },
+    ]);
+  });
+
+  it("tells a prompt macOS cancelled from one the user denied", () => {
+    const [request] = parsePermissionLog([asked("7.1", "AddressBook"), result("7.1", 0, 13)].join("\n"));
+    expect(request).toMatchObject({ answer: "denied", answeredByUser: false });
+  });
+});
+
+describe("findPermissionButton", () => {
+  const prompt = (buttons: DetectedPrompt["buttons"]): DetectedPrompt => ({
+    kind: "tcc-consent",
+    ownerName: "UserNotificationCenter",
+    windowTitle: "",
+    pid: 1,
+    bounds: { x: 100, y: 200, width: 260, height: 220 },
+    buttons,
+    requiresElevatedBackend: true,
+  });
+  const button = (title: string, x: number) => ({ title, x, y: 385, width: 110, height: 28 });
+
+  it("uses the exact buttons in any language, and the window size without them", () => {
+    const localized = prompt([button("OK", 291), button("Nicht erlauben", 172)]);
+    expect(findPermissionButton(localized, "allow")).toEqual({ x: 291, y: 385 });
+    expect(findPermissionButton(localized, "deny")).toEqual({ x: 172, y: 385 });
+    expect(findPermissionButton(prompt([]), "allow")).toEqual({ x: 290, y: 390 });
+    expect(findPermissionButton(prompt([]), "deny")).toEqual({ x: 170, y: 390 });
+  });
+});
+
+/** A Mac whose app asks for `services` in turn; `press` decides what a click makes macOS record. */
+function fakeMac(services: string[], press: (side: "left" | "right") => [number, number], opts: { crashes?: boolean; cancelled?: boolean } = {}) {
+  const exec = new TargetExecutor(TargetConfigSchema.parse({ id: "mac", mode: "ssh", host: "10.0.0.7" }));
+  const scripts: string[] = [];
+  let log: string[] = [];
+  let open: string | undefined;
+  let running = false;
+  let launches = 0;
+  const window = { number: 1, onScreen: true, ownerName: "UserNotificationCenter", ownerPath: "", windowTitle: "", pid: 1, layer: 0 };
+  const bounds = { x: 100, y: 200, width: 260, height: 220 };
+  let queue: string[] = [];
+  const next = () => {
+    open = queue.shift();
+    if (!open) return;
+    log.push(asked(`${launches}.${queue.length}`, open));
+    if (opts.cancelled) {
+      log.push(result(`${launches}.${queue.length}`, 0, 13));
+      open = undefined;
+    }
+  };
+  vi.spyOn(exec, "execShell").mockImplementation(async (script) => {
+    scripts.push(script);
+    if (script.includes("CFBundleIdentifier")) return ok(`${APP}\n15.8.3\n`);
+    if (script.includes("runningApplicationsWithBundleIdentifier")) {
+      if (script.endsWith("quit")) running = false;
+      return ok(running ? "42" : "");
+    }
+    if (script.startsWith("open ")) {
+      launches += 1;
+      running = true;
+      log = [];
+      queue = [...services];
+      next();
+    }
+    if (script.includes("log show")) return ok(log.join("\n"));
+    if (script.includes("CGWindowListCopyWindowInfo")) return ok(JSON.stringify(open ? [{ ...window, bounds }] : []));
+    return ok("");
+  });
+  const client = {
+    captureRawFrame: async () => ({ rgba: Buffer.alloc(4), width: 1, height: 1, displays: [] }),
+    currentDisplays: async () => [],
+    click: async (x: number) => {
+      const [value, reason] = press(x < 230 ? "left" : "right");
+      log.push(result(`${launches}.${queue.length}`, value, reason));
+      if (opts.crashes) running = false;
+      next();
+    },
+  };
+  vi.spyOn(exec, "withRfb").mockImplementation((fn) => fn(client as unknown as RfbClient));
+  return { exec, scripts };
+}
+
+const honest = (side: "left" | "right"): [number, number] => [side === "left" ? 0 : 2, 2];
+const options = () => ({ app: "/Applications/Perm App.app", outputDir: join(dir, "out"), waitSeconds: 0.6 });
+
+describe("runPermissionTest", () => {
+  it("answers every prompt both ways and leaves the app without permissions", async () => {
+    const { exec, scripts } = fakeMac(["Microphone", "Camera"], honest);
+    const { report, markdownPath } = await runPermissionTest(exec, options());
+    expect(report.passed).toBe(true);
+    expect(report.runs.map((r) => [r.choice, ...r.permissions.map((p) => `${p.service} ${p.recorded}`)])).toEqual([
+      ["deny", "Microphone denied", "Camera denied"],
+      ["allow", "Microphone allowed", "Camera allowed"],
+    ]);
+    expect(scripts.at(-1)).toContain(`tccutil reset All '${APP}'`);
+    expect(existsSync(join(dir, "out", "deny-1.png"))).toBe(true);
+    expect(readFileSync(markdownPath, "utf8")).toContain("| Camera | allowed | pass | [screenshot](allow-2.png) |");
+  });
+
+  it("fails when macOS records something else than was pressed", async () => {
+    const { exec } = fakeMac(["Microphone"], () => [0, 2]);
+    const { report } = await runPermissionTest(exec, options());
+    expect(report.passed).toBe(false);
+    expect(report.runs[1]?.permissions[0]).toMatchObject({ recorded: "denied", status: "fail" });
+  });
+
+  it("fails when macOS closes the prompt before it can be answered", async () => {
+    const { exec } = fakeMac(["Microphone"], honest, { cancelled: true });
+    const { report, markdownPath } = await runPermissionTest(exec, options());
+    expect(report.passed).toBe(false);
+    expect(readFileSync(markdownPath, "utf8")).toContain("macOS closed the prompt by itself");
+  });
+
+  it("fails when the app quits after an answer", async () => {
+    const { exec } = fakeMac(["Microphone"], honest, { crashes: true });
+    const { report, markdownPath } = await runPermissionTest(exec, options());
+    expect(report.passed).toBe(false);
+    expect(readFileSync(markdownPath, "utf8")).toContain("it quit or crashed");
+  });
+
+  it("resets the app even when the test breaks off", async () => {
+    const { exec, scripts } = fakeMac(["Microphone"], honest);
+    vi.spyOn(exec, "withRfb").mockRejectedValue(new Error("connection lost"));
+    await expect(runPermissionTest(exec, options())).rejects.toThrow(/connection lost/);
+    expect(scripts.at(-1)).toContain("tccutil reset All");
+  });
+});
+
+describe("answerPermissionPrompt", () => {
+  it("does not press anything on another app's prompt", async () => {
+    const { exec } = fakeMac(["Microphone"], honest);
+    await exec.execShell("open x");
+    await expect(answerPermissionPrompt(exec, { choice: "allow", app: "com.example.other", since: "x" })).rejects.toThrow(
+      /is for dev\.example\.PermApp/,
+    );
+    expect(exec.withRfb).not.toHaveBeenCalled();
+  });
+});

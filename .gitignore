@@ -10,3 +10,4 @@ coverage/
 native/macos-helper/.build/
 native/macos-vhid/build/
 verify-reports/
+permission-reports/

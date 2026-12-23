@@ -27,6 +27,8 @@ export interface PermissionAnswer {
 const LOG_PREDICATE =
   'process == "tccd" AND (eventMessage BEGINSWITH "AUTHREQ_PROMPTING" OR eventMessage BEGINSWITH "AUTHREQ_RESULT")';
 const ANSWERS: Record<string, PermissionRequest["answer"]> = { "0": "denied", "2": "allowed", "3": "limited" };
+/** The process that shows prompts for permissions only System Settings can allow. */
+export const SETTINGS_PROMPT = "universalAccessAuthWarn";
 const USER_CONSENT = "2";
 const ANSWER_TIMEOUT_MS = 12_000;
 
@@ -88,7 +90,19 @@ export function findPermissionButton(prompt: DetectedPrompt, choice: PermissionC
 export async function findPermissionPrompt(exec: TargetExecutor): Promise<DetectedPrompt | undefined> {
   const inspection = await inspectPromptPositions(exec);
   if (!inspection.available) throw new Error(`Could not look for prompts: ${inspection.error ?? "unknown reason"}`);
-  return inspection.prompts.find((p) => p.ownerName === "UserNotificationCenter");
+  return inspection.prompts.find((p) => p.ownerName === "UserNotificationCenter" || p.ownerName === SETTINGS_PROMPT);
+}
+
+/**
+ * Screen Recording and Accessibility prompts only offer "Open System Settings" and "Deny". Presses
+ * "Deny", the button on the right.
+ */
+export async function closeSettingsPrompt(exec: TargetExecutor, { bounds }: DetectedPrompt): Promise<void> {
+  await performClick(exec, {
+    x: Math.round(bounds.x + bounds.width * 0.9),
+    y: Math.round(bounds.y + bounds.height - 30),
+    isProtectedContext: true,
+  });
 }
 
 /** Presses Allow or Don't Allow on the open permission prompt, then reports what macOS recorded. */
@@ -98,6 +112,9 @@ export async function answerPermissionPrompt(
 ): Promise<PermissionAnswer> {
   const prompt = await findPermissionPrompt(exec);
   if (!prompt) throw new Error("No permission prompt is open.");
+  if (prompt.ownerName === SETTINGS_PROMPT) {
+    throw new Error("This permission can only be allowed in System Settings.");
+  }
   const since = opts.since ?? (await macTime(exec, 10));
   const request = (await readPermissionRequests(exec, since)).filter((r) => r.answer === null).at(-1);
   if (!request) {

@@ -58,6 +58,7 @@ import { PolicyEngine, type Capability } from "../security/policy.js";
 import { inspectTargetSecretWarnings } from "../security/secrets.js";
 import { RfbPool } from "../transport/rfb-pool.js";
 import { TargetExecutor, type RfbConnections } from "../transport/target.js";
+import { PERMISSION_TEST_WAIT_SECONDS, runPermissionTest } from "../verify/permission-test.js";
 import { runMacVerificationSuite } from "../verify/runner.js";
 import {
   requiredVerifyCapabilities,
@@ -816,6 +817,34 @@ export function createNoKvmMcpServer(options: CreateServerOptions = {}): McpServ
           },
         ],
       };
+    },
+  );
+
+  server.tool(
+    "mac_test_permissions",
+    "Test how a Mac app handles permission prompts. Resets the app's permissions, opens it, presses Don't Allow on every prompt, then repeats with Allow. Returns what macOS recorded for each and whether the app kept running, and saves screenshots with a Markdown + JSON report. The app is quit and its permissions are reset again at the end. Permissions that only System Settings can allow are reported as manual.",
+    {
+      target: z.string().optional(),
+      app: z.string().describe("Full path of the app on the Mac, such as /Applications/Example.app"),
+      waitSeconds: z
+        .number()
+        .int()
+        .min(1)
+        .max(300)
+        .optional()
+        .describe(`How long to wait for the next prompt (default ${PERMISSION_TEST_WAIT_SECONDS})`),
+      outputDir: z.string().optional(),
+    },
+    async ({ target, app, waitSeconds, outputDir }) => {
+      const requestedOutDir =
+        outputDir !== undefined ? resolveSafeVerificationOutputDir(outputDir, target ?? "") : undefined;
+      const { exec } = guard("protected-prompt", "mac_test_permissions", target, { app });
+      const res = await runPermissionTest(exec, {
+        app,
+        waitSeconds,
+        outputDir: requestedOutDir ?? resolveSafeVerificationOutputDir(undefined, exec.target.id),
+      });
+      return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
     },
   );
 
