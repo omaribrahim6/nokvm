@@ -17,15 +17,20 @@ cat > $A/RealApp.app/Contents/Info.plist <<P
 P
 cp /tmp/login $A/RealApp.app/Contents/MacOS/RealApp; codesign -s - --force $A/RealApp.app 2>/dev/null
 start() { mac "pkill -x RealApp; sleep 1; rm -f /tmp/RealApp.out; open $*; sleep 3"; }
-tcc() { /usr/bin/log show --start "$T" --style compact --info --predicate 'process == "tccd" AND eventMessage CONTAINS "screensharing"' | grep -o 'AUTHREQ_CTX.*\|AUTHREQ_RESULT.*\|service=kTCC[A-Za-z]*.*' | cut -c1-200 | sort | uniq -c | sort -rn | head -"$1"; }
-say "what macOS decided about screensharing.agent"; tcc 30
-sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "select service,client,auth_value,auth_reason from access where client like '%screensharing%'"
-say "username field, type"; start $A/RealApp.app --args user; nokvm type --text hello 2>&1 | tail -3; shot user
-say "password field, type"; start $A/RealApp.app; nokvm type --text hello --enter 2>&1 | tail -3; sleep 1; mac cat /tmp/RealApp.out; shot pass
-say "password field, after a click"; start $A/RealApp.app; nokvm click --x 450 --y 426 | tail -1; sleep 1; nokvm type --text hello 2>&1 | tail -2; nokvm key --shortcut return | tail -1; sleep 1; mac cat /tmp/RealApp.out; shot click
-say "spotlight"; nokvm key --shortcut cmd+space 2>&1 | tail -2; sleep 2; shot spotlight
-say "with accessibility and input monitoring allowed too"
-for s in kTCCServiceAccessibility kTCCServiceListenEvent; do sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, indirect_object_identifier, flags) VALUES ('$s', 'com.apple.screensharing.agent', 0, 2, 4, 1, 'UNUSED', 0);"; done
-sleep 2; start $A/RealApp.app; nokvm type --text hello 2>&1 | tail -1; nokvm key --shortcut return | tail -1; sleep 1; mac cat /tmp/RealApp.out; shot granted
-say "tcc after"; tcc 30
+inside() { # runs a command from the desktop session instead of from ssh
+  mac "cat > /tmp/j.plist; launchctl bootout gui/\$(id -u)/dev.example.j 2>/dev/null; launchctl bootstrap gui/\$(id -u) /tmp/j.plist"; }
+mac() { ssh -o BatchMode=yes "t3test@$(ipconfig getifaddr en0)" "$@"; }
+job() { local args=""; for x in "$@"; do args="$args<string>$x</string>"; done
+  printf '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>Label</key><string>dev.example.j</string><key>RunAtLoad</key><true/><key>ProgramArguments</key><array>%s</array></dict></plist>' "$args" | inside; sleep 4; }
+quit() { mac 'pkill -x RealApp; rm -f /tmp/RealApp.out; sleep 1' < /dev/null; }
+result() { nokvm type --text hello --enter 2>&1 | grep -i 'details\|error'; sleep 1; echo "app received: $(mac 'cat /tmp/RealApp.out 2>/dev/null' < /dev/null)"; shot "$1"; }
+say "spotlight, before any app was opened over ssh"; nokvm key --shortcut cmd+space > /dev/null; sleep 2; nokvm type --text hello > /dev/null; sleep 1; shot spotlight; nokvm key --shortcut escape >/dev/null; nokvm key --shortcut escape >/dev/null
+say "opened from inside the desktop"; quit; job /usr/bin/open $A/RealApp.app; result inside
+say "opened over ssh"; quit; mac "open $A/RealApp.app; sleep 3" < /dev/null; result ssh
+say "opened over ssh through launchctl asuser"; quit; mac "launchctl asuser \$(id -u) open $A/RealApp.app; sleep 3" < /dev/null; result asuser
+say "opened from inside again"; quit; job /usr/bin/open $A/RealApp.app; result inside2
+say "app login, opened from inside"; quit; job /usr/bin/open $A/RealApp.app
+SECRET="Pa55-$(openssl rand -hex 4)"; (umask 077; printf '%s\n' "$SECRET" > "$HOME/.config/t3nokvm/ci.real.secret")
+script -q /dev/null node dist/cli.js app-login add --name real --app "$A/RealApp.app" --password-file "$HOME/.config/t3nokvm/ci.real.secret" --target ci | head -1
+nokvm app-login fill --name real 2>&1 | grep -i 'details\|refus'; sleep 1; mac 'cat /tmp/RealApp.out' < /dev/null | sed "s/$SECRET/<the saved password>/"
 exit 0
