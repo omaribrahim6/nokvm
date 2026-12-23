@@ -128,10 +128,20 @@ async function areButtonsStacked(exec: TargetExecutor, { bounds }: DetectedPromp
   return Math.min(Math.abs(center! - left!), Math.abs(center! - right!)) < 8;
 }
 
+/** Finds the open permission prompt, once its opening animation is over and its size is final. */
 export async function findPermissionPrompt(exec: TargetExecutor): Promise<DetectedPrompt | undefined> {
-  const inspection = await inspectPromptPositions(exec);
-  if (!inspection.available) throw new Error(`Could not look for prompts: ${inspection.error ?? "unknown reason"}`);
-  return inspection.prompts.find((p) => p.ownerName === "UserNotificationCenter" || p.ownerName === SETTINGS_PROMPT);
+  let previous = "";
+  while (true) {
+    const inspection = await inspectPromptPositions(exec);
+    if (!inspection.available) throw new Error(`Could not look for prompts: ${inspection.error ?? "unknown reason"}`);
+    const prompt = inspection.prompts.find(
+      (p) => p.ownerName === "UserNotificationCenter" || p.ownerName === SETTINGS_PROMPT,
+    );
+    const bounds = JSON.stringify(prompt?.bounds);
+    if (!prompt || bounds === previous) return prompt;
+    previous = bounds;
+    await new Promise((r) => setTimeout(r, 300));
+  }
 }
 
 /**
