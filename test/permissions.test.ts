@@ -186,6 +186,14 @@ describe("runPermissionTest", () => {
     expect(readFileSync(markdownPath, "utf8")).toContain("it quit or crashed");
   });
 
+  it("opens nothing while another prompt is on screen", async () => {
+    const { exec, scripts } = fakeMac(["Microphone"], honest);
+    await exec.execShell("open other");
+    scripts.length = 0;
+    await expect(runTest(exec)).rejects.toThrow(/already open/);
+    expect(scripts.some((s) => s.startsWith("open "))).toBe(false);
+  });
+
   it("resets the app even when the test breaks off", async () => {
     const { exec, scripts } = fakeMac(["Microphone"], honest);
     vi.spyOn(exec, "withRfb").mockRejectedValue(new Error("connection lost"));
