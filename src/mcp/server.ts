@@ -612,11 +612,12 @@ export function createNoKvmMcpServer(options: CreateServerOptions = {}): McpServ
       backend: BackendTypeSchema.optional(),
     },
     async ({ target, wakeDisplay, backend }) => {
-      const { exec } = guard("unlock-session", "mac_unlock_session", target, {
+      const { exec, audit } = guard("unlock-session", "mac_unlock_session", target, {
         wakeDisplay: wakeDisplay ?? true,
         backend: backend ?? "auto",
       });
       const res = await performBrokeredUnlock(exec, { wakeDisplay, backend });
+      audit.recordPromptRequester(actor, exec.target.id, res.requestedBy);
       return {
         content: [{ type: "text", text: JSON.stringify(res, null, 2) }],
       };

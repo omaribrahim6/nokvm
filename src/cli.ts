@@ -1028,6 +1028,7 @@ export async function runCli(argv: string[], io: CliRuntimeIo = {}): Promise<voi
     const res = await performBrokeredUnlock(exec, {
       wakeDisplay: flags.get("wake") !== "false",
     });
+    audit.recordPromptRequester("t3nokvm-cli", target.id, res.requestedBy);
     stdout(JSON.stringify(res, null, 2));
     return;
   }

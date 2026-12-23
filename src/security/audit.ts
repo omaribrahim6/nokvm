@@ -65,6 +65,20 @@ export function redactMetadata(
 export class AuditLogger {
   constructor(private readonly filePath: string) {}
 
+  /** Logs which program's administrator prompt was answered, when macOS named it. */
+  recordPromptRequester(actor: string, target: string, requestedBy: string | undefined): void {
+    if (!requestedBy) return;
+    this.record({
+      actor,
+      target,
+      action: "answered_admin_prompt",
+      capability: "unlock-session",
+      decision: "allow",
+      reason: `The prompt was opened by ${requestedBy}`,
+      metadata: { requestedBy },
+    });
+  }
+
   record(
     event: Omit<AuditEvent, "timestamp">,
     knownSecrets: string[] = [],
