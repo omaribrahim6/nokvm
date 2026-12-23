@@ -26,6 +26,16 @@ shot desktop
 case "$1" in
 basic) prompt_test contacts-mic ;;
 many) echo "calendar,reminders,camera,photos" > /tmp/ask; prompt_test many ;;
+raw) # what macOS logs and shows for one kind of prompt
+  w="$2"; echo "$w" > /tmp/ask; mac "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f $A/PermApp.app; tccutil reset All dev.example.PermApp"
+  T="$(date '+%Y-%m-%d %H:%M:%S')"; mac "open $A/PermApp.app; sleep 4"; shot asked
+  node -e 'const s=require("fs").readFileSync("src/macos/prompts.ts","utf8");process.stdout.write(s.split("LIST_WINDOWS_JXA = `")[1].split("`;")[0])' > /tmp/list.js; chmod 644 /tmp/list.js
+  mac "/usr/bin/osascript -l JavaScript /tmp/list.js" > /tmp/w.json
+  node -e 'const w=JSON.parse(require("fs").readFileSync("/tmp/w.json"));for(const x of w.filter(x=>x.onScreen&&!/Dock|Finder|WindowManager|Wallpaper|Window Server/.test(x.ownerName)))console.log(x.ownerName,x.layer,JSON.stringify(x.bounds));const p=w.find(x=>x.onScreen&&/UserNotificationCenter|universalAccess|CoreLocation|CoreServicesUIAgent/.test(x.ownerName));if(p)console.log("CLICK",Math.round(p.bounds.x+p.bounds.width*(p.ownerName=="universalAccessAuthWarn"?0.9:0.27)),Math.round(p.bounds.y+p.bounds.height-30))' | tee /tmp/w.txt
+  set -- $(grep CLICK /tmp/w.txt); [ -n "${2:-}" ] && nokvm click --x "$2" --y "$3" | tail -2; sleep 2; shot answered
+  echo "app saw: $(tr '\n' ' ' < /tmp/perm.log)"
+  /usr/bin/log show --start "$T" --style compact --predicate 'process == "tccd" AND (eventMessage BEGINSWITH "AUTHREQ_PROMPTING" OR eventMessage BEGINSWITH "AUTHREQ_RESULT")' | cut -c1-420 | tail -25
+  echo "--- everything about the app"; /usr/bin/log show --start "$T" --style compact --predicate 'process == "tccd" AND eventMessage CONTAINS "dev.example.PermApp"' | grep -o 'AUTHREQ_[A-Z]*.*\|Prompt.*\|prompt.*\|Publishing.*' | cut -c1-260 | sort | uniq -c | sort -rn | head -14 ;;
 special) for w in automation desktop screen accessibility location notifications; do echo $w > /tmp/ask; prompt_test $w; done ;;
 esac
 exit 0

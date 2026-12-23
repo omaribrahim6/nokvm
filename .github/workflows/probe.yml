@@ -14,8 +14,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26]
-        part: [desktop.sh basic, desktop.sh many, desktop.sh special, probe.sh second login]
+        os: [macos-15]
+        part: [desktop.sh raw automation, desktop.sh raw screen, desktop.sh raw accessibility, desktop.sh raw location, desktop.sh raw notifications]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
