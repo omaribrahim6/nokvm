@@ -197,6 +197,8 @@ t3nokvm test-permissions --app "/Applications/Example.app" --target mini
 
 It resets the app's permissions, opens the app, and presses Don't Allow on every prompt. Then it repeats with Allow. The report lists what macOS recorded for each permission and whether the app was still running, with a screenshot of every prompt. The command exits with an error when an answer was recorded wrongly or the app quit, so it also works in a script. Agents use `mac_test_permissions`.
 
+To find out what changed since an earlier run, for example after a macOS update, add `--baseline path/to/report.json`. The command then lists every difference and exits with an error if there is one.
+
 - **It quits the app** without saving, and resets the app's permissions again at the end. Use a test Mac or a test build if that matters.
 - It answers the prompts the app opens by itself. It stops when no new prompt appears for 8 seconds; use `--wait 60` if someone, or your agent, has to click through the app first.
 - Screen Recording and Accessibility can only be allowed in System Settings. The report marks them, and the prompt is closed with Deny both times.

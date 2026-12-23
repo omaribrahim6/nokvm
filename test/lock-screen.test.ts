@@ -74,7 +74,7 @@ describe("answering an administrator prompt", () => {
     const typeText = vi.fn(async () => undefined);
     vi.spyOn(exec, "execShell").mockImplementation(readLog);
     vi.spyOn(exec, "withRfb").mockImplementation((fn) =>
-      fn({ typeText, pressShortcut: async () => undefined } as unknown as RfbClient),
+      fn({ waitUntilInputWorks: async () => undefined, typeText, pressShortcut: async () => undefined } as unknown as RfbClient),
     );
     const outcome = performBrokeredUnlock(exec, {
       wakeDisplay: false,
