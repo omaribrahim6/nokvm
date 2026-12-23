@@ -1,5 +1,6 @@
 import type { TargetConfig } from "../config/schema.js";
 import { runAsAdmin } from "./admin.js";
+import { SCREEN_LOCKED_TEST } from "./session.js";
 import { shellQuote, withDeadline, type TargetExecutor } from "../transport/target.js";
 
 export interface MacHealthReport {
@@ -50,7 +51,7 @@ export async function inspectMacHealth(exec: TargetExecutor): Promise<MacHealthR
     'if systemextensionsctl list 2>/dev/null | grep -q "Karabiner-DriverKit-VirtualHIDDevice.*activated enabled"; then echo "KARABINER_ACTIVE=true"; else echo "KARABINER_ACTIVE=false"; fi',
     `if [ -x ${shellQuote(helperPath)} ]; then echo "HELPER_OK=true"; else echo "HELPER_OK=false"; fi`,
     `if [ -x ${shellQuote(vhidPath)} ]; then echo "VHID_OK=true"; else echo "VHID_OK=false"; fi`,
-    'if ioreg -n Root -d1 -a 2>/dev/null | grep -A1 CGSSessionScreenIsLocked | grep -q "<true/>"; then echo "SCREEN_LOCKED=true"; else echo "SCREEN_LOCKED=false"; fi',
+    `if ${SCREEN_LOCKED_TEST}; then echo "SCREEN_LOCKED=true"; else echo "SCREEN_LOCKED=false"; fi`,
   ].join("; ");
 
   const res = await exec.execShell(script, { timeoutMs: 12000 });
@@ -123,7 +124,7 @@ export function relocksOnDisconnect(health: Pick<MacHealthReport, "restoreMachin
 /** Null when the lock state cannot be read. */
 export async function isScreenLocked(exec: TargetExecutor): Promise<boolean | null> {
   const res = await exec.execShell(
-    'if ioreg -n Root -d1 -a | grep -A1 CGSSessionScreenIsLocked | grep -q "<true/>"; then echo LOCKED; else echo UNLOCKED; fi',
+    `if ${SCREEN_LOCKED_TEST}; then echo LOCKED; else echo UNLOCKED; fi`,
     { timeoutMs: 5000 },
   );
   if (res.stdout.includes("UNLOCKED")) return false;
