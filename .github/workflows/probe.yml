@@ -15,11 +15,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-26, part: diag.sh vkeys }
-          - { os: macos-26, part: diag.sh vclick }
-          - { os: macos-15, part: diag.sh vkeys }
-          - { os: macos-15, part: diag.sh automation }
-          - { os: macos-15, part: desktop.sh many }
+          - { os: macos-26, part: diag.sh ready }
+          - { os: macos-15, part: diag.sh ready }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

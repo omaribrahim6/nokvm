@@ -17,6 +17,7 @@ automation|photos|calendar)
   [ "$1" = automation ] && y=359 || y=327
   date '+click at %T'; nokvm click --x 452 --y $y | grep details; sleep 2; shot answered; echo "app saw: $(tr '\n' ' ' < /tmp/perm.log)"
   say "all lines"; /usr/bin/log show --info --debug --start "$T" --style compact --predicate 'process == "tccd" AND (eventMessage CONTAINS "PermApp" OR eventMessage CONTAINS "AppleEvents" OR eventMessage CONTAINS "Prompt" OR eventMessage CONTAINS "authReason=2,")' | cut -c1-600 | tail -60 ;;
+ready) mac 'touch /tmp/t.txt; open -a TextEdit /tmp/t.txt; sleep 6'; sleep 30; uptime; node .github/ready.mjs; uptime; shot typed ;;
 vkeys) say "variants"; T="$(now)"; mac 'touch /tmp/t.txt; open -a TextEdit /tmp/t.txt; sleep 6'; uptime; node .github/variants.mjs keys; shot typed
   nokvm key --shortcut cmd+s >/dev/null; sleep 2; echo "file has: $(cat /tmp/t.txt)"; uptime
   /usr/bin/log show --info --debug --start "$T" --style compact --predicate '(process == "WindowServer" AND eventMessage CONTAINS "kCGSEventKey") OR (process == "ScreensharingAgent" AND eventMessage CONTAINS "iohidpostevent")' | grep -o '^.\{23\}\|kCGSEventKey[A-Za-z]*\|Set Value\|Unregister' | paste -sd' ' | sed 's/2026-/\n2026-/g' | cut -c1-80 | head -60 ;;
