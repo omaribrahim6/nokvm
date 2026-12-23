@@ -1,0 +1,32 @@
+name: macOS prompt changelog
+
+# Fails, and so notifies the owner, when Apple changed how macOS asks for permissions.
+on:
+  schedule:
+    - cron: "0 6 1 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  prompts:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: .github/prompt-changelog/run.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: prompts-${{ matrix.os }}
+          path: prompt-report
