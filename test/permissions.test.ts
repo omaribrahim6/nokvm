@@ -65,15 +65,23 @@ describe("findPermissionButton", () => {
 
   it("uses the exact buttons in any language, and the window size without them", () => {
     const localized = prompt([button("OK", 291), button("Nicht erlauben", 172)]);
-    expect(findPermissionButton(localized, "allow")).toEqual({ x: 291, y: 385 });
-    expect(findPermissionButton(localized, "deny")).toEqual({ x: 172, y: 385 });
-    expect(findPermissionButton(prompt([]), "allow")).toEqual({ x: 290, y: 390 });
-    expect(findPermissionButton(prompt([]), "deny")).toEqual({ x: 170, y: 390 });
+    expect(findPermissionButton(localized, "allow", false)).toEqual({ x: 291, y: 385 });
+    expect(findPermissionButton(localized, "deny", false)).toEqual({ x: 172, y: 385 });
+    expect(findPermissionButton(prompt([]), "allow", false)).toEqual({ x: 290, y: 390 });
+    expect(findPermissionButton(prompt([]), "deny", false)).toEqual({ x: 170, y: 390 });
+  });
+
+  it("presses the upper button to allow when the buttons are stacked", () => {
+    const stacked = prompt([button("Allow Full Access", 230), { ...button("Don't Allow", 230), y: 420 }]);
+    expect(findPermissionButton(stacked, "allow", true)).toEqual({ x: 230, y: 385 });
+    expect(findPermissionButton(stacked, "deny", true)).toEqual({ x: 230, y: 420 });
+    expect(findPermissionButton(prompt([]), "allow", true)).toEqual({ x: 290, y: 355 });
+    expect(findPermissionButton(prompt([]), "deny", true)).toEqual({ x: 170, y: 390 });
   });
 });
 
 /** A Mac whose app asks for `services` in turn; `press` decides what a click makes macOS record. */
-function fakeMac(services: string[], press: (side: "left" | "right") => [number, number], opts: { crashes?: boolean; cancelled?: boolean; allAtOnce?: boolean } = {}) {
+function fakeMac(services: string[], press: (side: "left" | "right") => [number, number], opts: { crashes?: boolean; cancelled?: boolean; allAtOnce?: boolean; stacked?: string[] } = {}) {
   const exec = new TargetExecutor(TargetConfigSchema.parse({ id: "mac", mode: "ssh", host: "10.0.0.7" }));
   const scripts: string[] = [];
   let log: string[] = [];
@@ -83,6 +91,7 @@ function fakeMac(services: string[], press: (side: "left" | "right") => [number,
   const window = { number: 1, onScreen: true, ownerName: "UserNotificationCenter", ownerPath: "", windowTitle: "", pid: 1, layer: 0 };
   const bounds = { x: 100, y: 200, width: 260, height: 220 };
   let queue: string[] = [];
+  const isStacked = () => Boolean(open && opts.stacked?.includes(open));
   const next = () => {
     open = queue.shift();
     if (!open) return;
@@ -112,10 +121,15 @@ function fakeMac(services: string[], press: (side: "left" | "right") => [number,
     return ok("");
   });
   const client = {
-    captureRawFrame: async () => ({ rgba: Buffer.alloc(4), width: 1, height: 1, displays: [] }),
+    // Dark buttons on a light window. Stacked ones span the middle, others leave a gap there.
+    captureRawFrame: async () => {
+      const rgba = Buffer.alloc(400 * 450 * 4, 140);
+      for (let y = 0; y < 450 && !isStacked(); y++) rgba.fill(164, (y * 400 + 226) * 4, (y * 400 + 234) * 4);
+      return { rgba, width: 400, height: 450, displays: [] };
+    },
     currentDisplays: async () => [],
-    click: async (x: number) => {
-      const [value, reason] = press(x < 230 ? "left" : "right");
+    click: async (x: number, y: number) => {
+      const [value, reason] = press((isStacked() ? y > 372 : x < 230) ? "left" : "right");
       log.push(result(`${launches}.${queue.length}`, value, reason));
       if (opts.crashes) running = false;
       next();
@@ -163,6 +177,17 @@ describe("runPermissionTest", () => {
     const { report } = await runTest(exec);
     expect(report.passed).toBe(true);
     expect(report.runs[0]?.permissions.map((p) => p.service)).toEqual(["Camera", "Calendar", "Photos"]);
+  });
+
+  it("allows the prompts that have their buttons stacked", async () => {
+    const { exec } = fakeMac(["Camera", "Photos", "Calendar"], honest, { allAtOnce: true, stacked: ["Photos", "Calendar"] });
+    const { report } = await runTest(exec);
+    expect(report.runs[1]?.permissions.map((p) => `${p.service} ${p.recorded}`)).toEqual([
+      "Camera allowed",
+      "Photos allowed",
+      "Calendar allowed",
+    ]);
+    expect(report.passed).toBe(true);
   });
 
   it("fails when macOS records something else than was pressed", async () => {

@@ -1,5 +1,5 @@
 import { shellQuote, type TargetExecutor } from "../transport/target.js";
-import { performClick } from "./backends.js";
+import { performClick, readBrightness } from "./backends.js";
 import { inspectPromptPositions, type DetectedPrompt } from "./prompts.js";
 
 export type PermissionChoice = "allow" | "deny";
@@ -72,19 +72,34 @@ export async function readPermissionRequests(exec: TargetExecutor, since: string
 }
 
 /**
- * Finds the button to press. "Don't Allow" is on the left and "Allow" on the right. Titles are not
- * compared, because they are in the Mac's language. Without Accessibility permission the positions
- * come from the window's size, which is the same for every prompt of this kind.
+ * Finds the button to press. "Don't Allow" is left of "Allow", or below it when the buttons are
+ * stacked. Titles are not compared, because they are in the Mac's language. Without Accessibility
+ * permission the positions come from the window's size.
  */
-export function findPermissionButton(prompt: DetectedPrompt, choice: PermissionChoice): { x: number; y: number } {
-  const { bounds } = prompt;
-  const answers = prompt.buttons.filter((b) => b.width > 40).sort((a, b) => a.x - b.x);
-  const button = answers.length === 2 ? answers[choice === "allow" ? 1 : 0] : undefined;
+export function findPermissionButton(
+  { bounds, buttons }: DetectedPrompt,
+  choice: PermissionChoice,
+  stacked: boolean,
+): { x: number; y: number } {
+  const answers = buttons.filter((b) => b.width > 40).sort((a, b) => (Math.abs(a.y - b.y) > 10 ? b.y - a.y : a.x - b.x));
+  const button = answers.length >= 2 ? answers[choice === "allow" ? 1 : 0] : undefined;
   if (button) return { x: button.x, y: button.y };
   return {
     x: Math.round(bounds.x + bounds.width * (choice === "allow" ? 0.73 : 0.27)),
-    y: Math.round(bounds.y + bounds.height - 30),
+    y: Math.round(bounds.y + bounds.height - (stacked && choice === "allow" ? 65 : 30)),
   };
+}
+
+/**
+ * Whether "Allow" is above "Don't Allow", as for Photos and Calendar. Buttons next to each other
+ * leave a gap in the middle of the window. On macOS 15.8.3 and 26.7.3 (2026-12-23) the gap differed
+ * from the buttons by 16 or more, and a stacked button from itself by 3 at most.
+ */
+async function areButtonsStacked(exec: TargetExecutor, { bounds }: DetectedPrompt): Promise<boolean> {
+  const y = bounds.y + bounds.height - 22;
+  const middle = bounds.x + bounds.width / 2;
+  const [left, center, right] = await readBrightness(exec, [middle - 12, middle, middle + 12].map((x) => ({ x, y })));
+  return Math.min(Math.abs(center! - left!), Math.abs(center! - right!)) < 8;
 }
 
 export async function findPermissionPrompt(exec: TargetExecutor): Promise<DetectedPrompt | undefined> {
@@ -125,7 +140,9 @@ export async function answerPermissionPrompt(
     throw new Error(`${other.app} is waiting for a permission too, so the open prompt may not be for ${opts.app}. Answer it first.`);
   }
 
-  await performClick(exec, { ...findPermissionButton(prompt, opts.choice), isProtectedContext: true });
+  const stacked = opts.choice === "allow" && (await areButtonsStacked(exec, prompt));
+  const button = findPermissionButton(prompt, opts.choice, stacked);
+  await performClick(exec, { ...button, isProtectedContext: true });
   const deadline = Date.now() + ANSWER_TIMEOUT_MS;
   while (Date.now() < deadline) {
     // Several requests can wait at once, and macOS does not log which one the open prompt is for.
