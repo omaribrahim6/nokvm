@@ -125,12 +125,27 @@ function fakeMac(services: string[], press: (side: "left" | "right") => [number,
 }
 
 const honest = (side: "left" | "right"): [number, number] => [side === "left" ? 0 : 2, 2];
-const options = () => ({ app: "/Applications/Perm App.app", outputDir: join(dir, "out"), waitSeconds: 0.6 });
+const options = () => ({ app: "/Applications/Perm App.app", outputDir: join(dir, "out"), waitSeconds: 8 });
+
+/** Runs the test on a simulated clock, so its waiting takes no time. */
+async function runTest(exec: TargetExecutor) {
+  vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
+  let settled = false;
+  const outcome = runPermissionTest(exec, options()).finally(() => {
+    settled = true;
+  });
+  outcome.catch(() => undefined);
+  while (!settled) {
+    await vi.advanceTimersByTimeAsync(100);
+    await new Promise((r) => setImmediate(r));
+  }
+  return outcome;
+}
 
 describe("runPermissionTest", () => {
   it("answers every prompt both ways and leaves the app without permissions", async () => {
     const { exec, scripts } = fakeMac(["Microphone", "Camera"], honest);
-    const { report, markdownPath } = await runPermissionTest(exec, options());
+    const { report, markdownPath } = await runTest(exec);
     expect(report.passed).toBe(true);
     expect(report.runs.map((r) => [r.choice, ...r.permissions.map((p) => `${p.service} ${p.recorded}`)])).toEqual([
       ["deny", "Microphone denied", "Camera denied"],
@@ -143,21 +158,21 @@ describe("runPermissionTest", () => {
 
   it("fails when macOS records something else than was pressed", async () => {
     const { exec } = fakeMac(["Microphone"], () => [0, 2]);
-    const { report } = await runPermissionTest(exec, options());
+    const { report } = await runTest(exec);
     expect(report.passed).toBe(false);
     expect(report.runs[1]?.permissions[0]).toMatchObject({ recorded: "denied", status: "fail" });
   });
 
   it("fails when macOS closes the prompt before it can be answered", async () => {
     const { exec } = fakeMac(["Microphone"], honest, { cancelled: true });
-    const { report, markdownPath } = await runPermissionTest(exec, options());
+    const { report, markdownPath } = await runTest(exec);
     expect(report.passed).toBe(false);
     expect(readFileSync(markdownPath, "utf8")).toContain("macOS closed the prompt by itself");
   });
 
   it("fails when the app quits after an answer", async () => {
     const { exec } = fakeMac(["Microphone"], honest, { crashes: true });
-    const { report, markdownPath } = await runPermissionTest(exec, options());
+    const { report, markdownPath } = await runTest(exec);
     expect(report.passed).toBe(false);
     expect(readFileSync(markdownPath, "utf8")).toContain("it quit or crashed");
   });
@@ -165,7 +180,7 @@ describe("runPermissionTest", () => {
   it("resets the app even when the test breaks off", async () => {
     const { exec, scripts } = fakeMac(["Microphone"], honest);
     vi.spyOn(exec, "withRfb").mockRejectedValue(new Error("connection lost"));
-    await expect(runPermissionTest(exec, options())).rejects.toThrow(/connection lost/);
+    await expect(runTest(exec)).rejects.toThrow(/connection lost/);
     expect(scripts.at(-1)).toContain("tccutil reset All");
   });
 });
