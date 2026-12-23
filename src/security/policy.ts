@@ -24,6 +24,7 @@ export type Capability =
   | "input"
   | "protected-prompt"
   | "unlock-session"
+  | "app-login"
   | "keychain"
   | "filevault"
   | "service-recovery"
@@ -36,6 +37,7 @@ export const ALL_CAPABILITIES: readonly Capability[] = [
   "input",
   "protected-prompt",
   "unlock-session",
+  "app-login",
   "keychain",
   "filevault",
   "service-recovery",

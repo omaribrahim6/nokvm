@@ -300,6 +300,9 @@ export async function detectProtectedPrompts(
   }
 }
 
+/** Prints the process whose password field has focus. Needs no Accessibility permission. */
+export const SECURE_INPUT_PID_COMMAND = `ioreg -n Root -d1 -w0 | sed -n 's/.*"kCGSSessionSecureInputPID"=\\([0-9]*\\).*/\\1/p' | head -n 1`;
+
 const SECURE_INPUT_MARKER = "--- secure-input ---";
 
 /**
@@ -308,7 +311,7 @@ const SECURE_INPUT_MARKER = "--- secure-input ---";
  */
 const SECURE_INPUT_OWNER_SCRIPT = [
   `echo; echo "${SECURE_INPUT_MARKER}"`,
-  `pid=$(ioreg -n Root -d1 -w0 | sed -n 's/.*"kCGSSessionSecureInputPID"=\\([0-9]*\\).*/\\1/p' | head -n 1)`,
+  `pid=$(${SECURE_INPUT_PID_COMMAND})`,
   'if [ -n "$pid" ] && codesign --verify -R="anchor apple" "$pid" 2>/dev/null; then echo "$pid"; ps -o comm= -p "$pid"; codesign -dv "$pid" 2>&1 | sed -n "s/^Identifier=//p"; lsappinfo info -only pid "$(lsappinfo front)"; fi',
 ].join("; ");
 

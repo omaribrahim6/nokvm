@@ -14,6 +14,7 @@ You keep SIP and FileVault enabled, install zero third-party kernel drivers, and
 
 - **Clicks protected macOS prompts** (TCC, Keychain, `SecurityAgent`, Privacy & Security) over Apple Screen Sharing (RFB Type 30) where `CGEventPost` is blocked.
 - **Brokered unlocks:** agents call `mac_unlock_session` / `mac_keychain_unlock` and never see the password (Keychain, `0600` file, or 1Password).
+- **App logins:** save a password for one Mac app, and `mac_app_login` types it only into the app with that code signature.
 - **Streaming Web KVM** with pointer, drag, scroll, keyboard and clipboard, inside T3 Code's preview panel or on your phone.
 - **Survives a hung `pboard`:** open sessions keep working, new ones report it within seconds and point to `t3nokvm recover`, and an optional watchdog restarts a frozen `pboard` in about 4 to 5 seconds.
 - **Disconnect without re-locking**, plus a persistent 4K HiDPI headless display (no HDMI dummy plug).
@@ -105,7 +106,7 @@ See [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
 
 ## Documentation
 
-- [T3 Code Setup & 19-Tool MCP Reference](docs/T3_CODE_SETUP.md)
+- [T3 Code Setup & 20-Tool MCP Reference](docs/T3_CODE_SETUP.md)
 - [Empirical macOS Prompt Matrix](docs/PROMPT_MATRIX.md)
 - [Architecture, Watchdog, Power & DFU](docs/ARCHITECTURE.md)
 - [Research Notes (X Thread & macOS Internals)](docs/RESEARCH.md)

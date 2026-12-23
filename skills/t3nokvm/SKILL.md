@@ -27,7 +27,8 @@ Use the `t3nokvm` MCP server whenever a task on a macOS machine stalls on a syst
    - Then call `mac_unlock_session` (which enforces a built-in safety guard: it refuses to type unless the screen is locked or focus is a secure text field owned by a `SecCode`-verified Apple system auth process).
 4. For TCC consent dialogs (`Allow` / `Don't Allow`) or Keychain `Allow`/`Always Allow`/`Deny` buttons:
    - Call `mac_click` (routes over native RFB `screensharingd` or DriverKit VirtualHID, bypassing `CGEvent` synthetic-click drops). If a verified protected prompt is active, the server requires a `protected-prompt` lease and returns `Policy denied` until the owner grants one.
-5. If `codesign` or Xcode hangs over SSH waiting on Keychain:
+5. To sign in to a Mac app listed under `appLogins` in `mac_status`: type the username with `mac_type`, click the password field, then call `mac_app_login` with that name. Never click "show password" afterwards.
+6. If `codesign` or Xcode hangs over SSH waiting on Keychain:
    - Call `mac_keychain_unlock` (`harden: true`). The unlock uses zero-argv Swift `SecKeychainUnlock` over stdin; `security set-key-partition-list` is a manual interactive step and is not run for you.
-6. If a headless Mac mini lacks a display or drops WindowServer on disconnect:
+7. If a headless Mac mini lacks a display or drops WindowServer on disconnect:
    - Call `mac_virtual_display` (`action: "start"`, `width: 1920`, `height: 1080`, `hiDpi: true`).

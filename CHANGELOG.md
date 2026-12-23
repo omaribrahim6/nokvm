@@ -6,6 +6,7 @@ All notable changes to `t3nokvm` will be documented in this file.
 
 ### Added
 - **Full access, per Mac**: `t3nokvm policy full-access --target <id>` lets agents do everything on one Mac without asking, while other Macs still ask. `init` asks once for a new Mac. This is the former `autonomous-lab` mode, whose name still works.
+- **App logins**: `t3nokvm app-login add` saves a password for one Mac app, and `mac_app_login` types it only into the app with that code signature. The agent never sees it. Browsers are refused.
 - **`mac_drag`** and `t3nokvm drag`: press at one point, move to another and release, for selecting text, moving windows, dragging files and moving sliders. It follows the same prompt check and lease rules as `mac_click`.
 
 ### Changed

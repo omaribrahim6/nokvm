@@ -431,6 +431,7 @@ export function renderHtml(targetId: string): string {
           <label class="cap-item"><input type="checkbox" name="cap" value="protected-prompt" checked />protected-prompt</label>
           <label class="cap-item"><input type="checkbox" name="cap" value="input" />input</label>
           <label class="cap-item"><input type="checkbox" name="cap" value="unlock-session" />unlock-session</label>
+          <label class="cap-item"><input type="checkbox" name="cap" value="app-login" />app-login</label>
           <label class="cap-item"><input type="checkbox" name="cap" value="keychain" />keychain</label>
           <label class="cap-item"><input type="checkbox" name="cap" value="service-recovery" />service-recovery</label>
           <label class="cap-item"><input type="checkbox" name="cap" value="virtual-display" />virtual-display</label>

@@ -84,6 +84,14 @@ export const PowerPlugConfigSchema = z.object({
 
 export type PowerPlugConfig = z.infer<typeof PowerPlugConfigSchema>;
 
+export const AppLoginNameSchema = z.string().regex(/^[a-zA-Z0-9._-]{1,64}$/);
+
+/** A saved password that is only typed into the app matching a code-signing requirement. */
+export const AppLoginSchema = z.object({
+  requirement: z.string().min(1).refine((v) => !/[\0\r\n]/.test(v)),
+  passwordRef: SecretRefSchema,
+});
+
 export const TargetConfigSchema = z.object({
   id: z.string().min(1).regex(/^[a-zA-Z0-9._-]+$/),
   /** Overrides the config-wide `policyMode` for this Mac. */
@@ -105,6 +113,7 @@ export const TargetConfigSchema = z.object({
   rfbUsername: z.string().optional(),
   rfbPasswordRef: SecretRefSchema.optional(),
   loginPasswordRef: SecretRefSchema.optional(),
+  appLogins: z.record(AppLoginNameSchema, AppLoginSchema).default({}),
   keychainPath: SafePathSchema.default("~/Library/Keychains/login.keychain-db"),
   preferredBackend: BackendTypeSchema.default("auto"),
   macosHelperPath: SafePathSchema.optional(),
