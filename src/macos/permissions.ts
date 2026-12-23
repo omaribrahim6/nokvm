@@ -1,5 +1,5 @@
 import { shellQuote, type TargetExecutor } from "../transport/target.js";
-import { performClick } from "./backends.js";
+import { performClick, readBrightness } from "./backends.js";
 import { inspectPromptPositions, type DetectedPrompt } from "./prompts.js";
 
 export type PermissionChoice = "allow" | "deny";
@@ -7,29 +7,37 @@ export type PermissionChoice = "allow" | "deny";
 /** One permission request of an app, as macOS logged it. */
 export interface PermissionRequest {
   id: string;
-  /** The app's bundle identifier, or its path when it has none. */
+  /**
+   * The app's bundle identifier, or its path when it has none. Empty for an unanswered Automation
+   * prompt, because macOS logs that one without an identifier.
+   */
   app: string;
   /** What the app asked for, such as "Microphone". */
   service: string;
-  /** Null while macOS waits for an answer. */
-  answer: "allowed" | "denied" | "limited" | null;
+  /** Null while macOS waits for an answer. "unlogged" for Automation: macOS logs that it was answered, not how. */
+  answer: RecordedAnswer | null;
   /** False when macOS decided by itself, for example because the app quit. */
   answeredByUser: boolean;
+  /** Only System Settings can allow this one, such as Screen Recording. */
+  settingsOnly?: boolean;
 }
+
+export type RecordedAnswer = "allowed" | "denied" | "limited" | "unlogged";
 
 export interface PermissionAnswer {
   app: string;
   service: string;
   choice: PermissionChoice;
-  recorded: "allowed" | "denied" | "limited";
+  recorded: RecordedAnswer;
 }
 
 const LOG_PREDICATE =
-  'process == "tccd" AND (eventMessage BEGINSWITH "AUTHREQ_PROMPTING" OR eventMessage BEGINSWITH "AUTHREQ_RESULT")';
+  'process == "tccd" AND (eventMessage BEGINSWITH "AUTHREQ_PROMPTING" OR eventMessage BEGINSWITH "AUTHREQ_RESULT" OR eventMessage BEGINSWITH "Prompting for access to indirect object" OR eventMessage BEGINSWITH "Publishing <TCCDEvent")';
 const ANSWERS: Record<string, PermissionRequest["answer"]> = { "0": "denied", "2": "allowed", "3": "limited" };
 /** The process that shows prompts for permissions only System Settings can allow. */
 export const SETTINGS_PROMPT = "universalAccessAuthWarn";
 const USER_CONSENT = "2";
+const AUTOMATION = "AppleEvents";
 const ANSWER_TIMEOUT_MS = 12_000;
 
 /** Reads tccd's log lines (measured on macOS 15.8.3 and 26.7.3, 2026-12-23), oldest request first. */
@@ -40,6 +48,24 @@ export function parsePermissionLog(log: string): PermissionRequest[] {
     if (asked) {
       const [, id, service, app] = asked;
       requests.set(id!, { id: id!, app: app!, service: service!, answer: null, answeredByUser: false });
+      continue;
+    }
+    if (line.includes("] Prompting for access to indirect object ")) {
+      const id = `automation-${requests.size}`;
+      requests.set(id, { id, app: "", service: AUTOMATION, answer: null, answeredByUser: false });
+      continue;
+    }
+    const saved = /<TCCDEvent: type=(?:Create|Modify), service=(?:kTCCService)?(\w+), .*\bidentifier=([^>]*)>/.exec(line);
+    if (saved) {
+      const [, service, app] = saved;
+      const all = [...requests.values()];
+      const automation = all.find((r) => r.service === AUTOMATION && r.answer === null);
+      if (service === AUTOMATION && automation) {
+        Object.assign(automation, { app, answer: "unlogged", answeredByUser: true });
+      } else if (!all.some((r) => r.service === service && r.app === app)) {
+        const id = `settings-${requests.size}`;
+        requests.set(id, { id, app: app!, service: service!, answer: "denied", answeredByUser: false, settingsOnly: true });
+      }
       continue;
     }
     const answered = /AUTHREQ_RESULT: msgID=([\d.]+), authValue=(\d+), authReason=(\d+)/.exec(line);
@@ -72,19 +98,34 @@ export async function readPermissionRequests(exec: TargetExecutor, since: string
 }
 
 /**
- * Finds the button to press. "Don't Allow" is on the left and "Allow" on the right. Titles are not
- * compared, because they are in the Mac's language. Without Accessibility permission the positions
- * come from the window's size, which is the same for every prompt of this kind.
+ * Finds the button to press. "Don't Allow" is left of "Allow", or below it when the buttons are
+ * stacked. Titles are not compared, because they are in the Mac's language. Without Accessibility
+ * permission the positions come from the window's size.
  */
-export function findPermissionButton(prompt: DetectedPrompt, choice: PermissionChoice): { x: number; y: number } {
-  const { bounds } = prompt;
-  const answers = prompt.buttons.filter((b) => b.width > 40).sort((a, b) => a.x - b.x);
-  const button = answers.length === 2 ? answers[choice === "allow" ? 1 : 0] : undefined;
+export function findPermissionButton(
+  { bounds, buttons }: DetectedPrompt,
+  choice: PermissionChoice,
+  stacked: boolean,
+): { x: number; y: number } {
+  const answers = buttons.filter((b) => b.width > 40).sort((a, b) => (Math.abs(a.y - b.y) > 10 ? b.y - a.y : a.x - b.x));
+  const button = answers.length >= 2 ? answers[choice === "allow" ? 1 : 0] : undefined;
   if (button) return { x: button.x, y: button.y };
   return {
     x: Math.round(bounds.x + bounds.width * (choice === "allow" ? 0.73 : 0.27)),
-    y: Math.round(bounds.y + bounds.height - 30),
+    y: Math.round(bounds.y + bounds.height - (stacked && choice === "allow" ? 65 : 30)),
   };
+}
+
+/**
+ * Whether "Allow" is above "Don't Allow", as for Photos and Calendar. Buttons next to each other
+ * leave a gap in the middle of the window. On macOS 15.8.3 and 26.7.3 (2026-12-23) the gap differed
+ * from the buttons by 16 or more, and a stacked button from itself by 3 at most.
+ */
+async function areButtonsStacked(exec: TargetExecutor, { bounds }: DetectedPrompt): Promise<boolean> {
+  const y = bounds.y + bounds.height - 22;
+  const middle = bounds.x + bounds.width / 2;
+  const [left, center, right] = await readBrightness(exec, [middle - 12, middle, middle + 12].map((x) => ({ x, y })));
+  return Math.min(Math.abs(center! - left!), Math.abs(center! - right!)) < 8;
 }
 
 export async function findPermissionPrompt(exec: TargetExecutor): Promise<DetectedPrompt | undefined> {
@@ -116,24 +157,33 @@ export async function answerPermissionPrompt(
     throw new Error("This permission can only be allowed in System Settings.");
   }
   const since = opts.since ?? (await macTime(exec, 10));
-  const request = (await readPermissionRequests(exec, since)).filter((r) => r.answer === null).at(-1);
-  if (!request) {
+  const waiting = (await readPermissionRequests(exec, since)).filter((r) => r.answer === null);
+  if (waiting.length === 0) {
     throw new Error("A prompt is open, but macOS logged no app asking for a permission in the last 10 minutes. Take a screenshot to see what it is.");
   }
-  if (opts.app && request.app !== opts.app) {
-    throw new Error(`The open prompt is for ${request.app}, not ${opts.app}. Answer it first.`);
+  const other = opts.app && waiting.find((r) => r.app && r.app !== opts.app);
+  if (other) {
+    throw new Error(`${other.app} is waiting for a permission too, so the open prompt may not be for ${opts.app}. Answer it first.`);
   }
 
-  await performClick(exec, { ...findPermissionButton(prompt, opts.choice), isProtectedContext: true });
+  const stacked = opts.choice === "allow" && (await areButtonsStacked(exec, prompt));
+  const button = findPermissionButton(prompt, opts.choice, stacked);
+  await performClick(exec, { ...button, isProtectedContext: true });
   const deadline = Date.now() + ANSWER_TIMEOUT_MS;
   while (Date.now() < deadline) {
-    const { answer } = (await readPermissionRequests(exec, since)).find((r) => r.id === request.id) ?? {};
-    if (answer) {
-      return { app: request.app, service: request.service, choice: opts.choice, recorded: answer };
+    // Several requests can wait at once, and macOS does not log which one the open prompt is for.
+    const answered = (await readPermissionRequests(exec, since)).find(
+      (r) => r.answeredByUser && waiting.some((w) => w.id === r.id),
+    );
+    if (answered?.answer) {
+      if (opts.app && answered.app !== opts.app) {
+        throw new Error(`The prompt belonged to ${answered.app}, not ${opts.app}. It was answered with ${opts.choice}.`);
+      }
+      return { app: answered.app, service: answered.service, choice: opts.choice, recorded: answered.answer };
     }
     await new Promise((r) => setTimeout(r, 500));
   }
   throw new Error(
-    `Clicked, but macOS recorded no answer to ${request.app}'s request for ${request.service}. Take a screenshot to see what is on screen.`,
+    `Clicked, but macOS recorded no answer from ${waiting.map((r) => `${r.app} (${r.service})`).join(", ")}. Take a screenshot to see what is on screen.`,
   );
 }

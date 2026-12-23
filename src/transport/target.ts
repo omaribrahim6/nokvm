@@ -114,6 +114,21 @@ async function failFastIfClipboardFrozen(
   }
 }
 
+/**
+ * macOS 26 ignores clicks and keys during the first 2.0 seconds of a connection, unless another one
+ * is already open. macOS 15 does not (measured on 26.7.3 and 15.8.3, 2026-12-23).
+ */
+const IGNORED_INPUT_MS = 2500;
+
+async function waitUntilInputWorks(target: TargetConfig, connectedAtMs: number): Promise<void> {
+  const version = await new TargetExecutor(target)
+    .execShell("sw_vers -productVersion", { timeoutMs: 8000 })
+    .catch(() => null);
+  if (Number.parseInt(version?.stdout ?? "", 10) < 26) return;
+  const remainingMs = connectedAtMs + IGNORED_INPUT_MS - Date.now();
+  if (remainingMs > 0) await new Promise((r) => setTimeout(r, remainingMs));
+}
+
 /** Opens an authenticated Screen Sharing connection, through an SSH tunnel when configured. */
 export async function openRfbConnection(target: TargetConfig): Promise<RfbConnection> {
   assertRfbTransportAllowed(target);
@@ -150,6 +165,8 @@ export async function openRfbConnection(target: TargetConfig): Promise<RfbConnec
         allowInsecureAuth: target.rfbAllowInsecureAuth ?? false,
       }),
     );
+    const connectedAtMs = Date.now();
+    client.delayFirstInput(() => waitUntilInputWorks(target, connectedAtMs));
     return { client, tunnel, close };
   } catch (err) {
     close();

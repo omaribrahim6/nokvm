@@ -200,6 +200,9 @@ It resets the app's permissions, opens the app, and presses Don't Allow on every
 - **It quits the app** without saving, and resets the app's permissions again at the end. Use a test Mac or a test build if that matters.
 - It answers the prompts the app opens by itself. It stops when no new prompt appears for 8 seconds; use `--wait 60` if someone, or your agent, has to click through the app first.
 - Screen Recording and Accessibility can only be allowed in System Settings. The report marks them, and the prompt is closed with Deny both times.
+- For Automation (controlling another app), macOS logs that the prompt was answered but not how. The report marks it as not verified.
+- Location and Notifications are not covered: macOS asks for them in another way (checked on macOS 15.8.3, 2026-12-23).
+- The Mac's own user must be signed in at its screen. On a second user's Screen Sharing desktop, macOS closes these prompts at once, and the report says so.
 - It needs an administrator account on the Mac, because macOS only lets those read the log of permission answers.
 
 ---

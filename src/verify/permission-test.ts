@@ -9,6 +9,7 @@ import {
   readPermissionRequests,
   SETTINGS_PROMPT,
   type PermissionChoice,
+  type RecordedAnswer,
 } from "../macos/permissions.js";
 import { shellQuote, type TargetExecutor } from "../transport/target.js";
 import { escapeCell, writeArtifact } from "./runner.js";
@@ -16,9 +17,12 @@ import { escapeCell, writeArtifact } from "./runner.js";
 export interface PermissionResult {
   service: string;
   /** "nothing" for a permission that only System Settings can allow, or that macOS did not wait for. */
-  recorded: "allowed" | "denied" | "limited" | "nothing";
-  /** "no-prompt" when macOS closed the prompt by itself before it could be answered. */
-  status: "pass" | "fail" | "manual" | "no-prompt";
+  recorded: RecordedAnswer | "nothing";
+  /**
+   * "no-prompt" when macOS closed the prompt by itself before it could be answered. "unverified" for
+   * Automation, where macOS logs that the prompt was answered but not how.
+   */
+  status: "pass" | "fail" | "manual" | "no-prompt" | "unverified";
   screenshot?: string;
   /** Which macOS process showed the prompt, and its size in points. */
   prompt?: { process: string; width: number; height: number };
@@ -89,6 +93,9 @@ async function runChoice(
   opts: { outputDir: string; waitMs: number },
 ): Promise<PermissionRun> {
   await runningPids(exec, app.bundleId, "quit");
+  if (await findPermissionPrompt(exec)) {
+    throw new Error("Another permission prompt is already open on the Mac. Answer it first, then run the test again.");
+  }
   await resetPermissions(exec, app.bundleId);
   const since = await macTime(exec);
   await run(exec, `open ${shellQuote(app.path)}`, `Could not open ${app.path}`);
@@ -103,13 +110,17 @@ async function runChoice(
       deadline = Date.now() + opts.waitMs;
       if (found.ownerName === SETTINGS_PROMPT) {
         await closeSettingsPrompt(exec, found);
-        permissions.push({ service: "See screenshot", recorded: "nothing", status: "manual", screenshot, prompt });
+        const request = (await readPermissionRequests(exec, since)).find(
+          (r) => r.settingsOnly && r.app === app.bundleId && !permissions.some((p) => p.service === r.service),
+        );
+        permissions.push({ service: request?.service ?? "See screenshot", recorded: "nothing", status: "manual", screenshot, prompt });
         await new Promise((r) => setTimeout(r, 1500));
         continue;
       }
       const { service, recorded } = await answerPermissionPrompt(exec, { choice, app: app.bundleId, since });
       const matches = choice === "deny" ? recorded === "denied" : recorded !== "denied";
-      permissions.push({ service, recorded, status: matches ? "pass" : "fail", screenshot, prompt });
+      const status = recorded === "unlogged" ? "unverified" : matches ? "pass" : "fail";
+      permissions.push({ service, recorded, status, screenshot, prompt });
       deadline = Date.now() + opts.waitMs;
     }
     await new Promise((r) => setTimeout(r, 500));
@@ -117,7 +128,8 @@ async function runChoice(
 
   const answered = new Set(permissions.map((p) => p.service));
   for (const request of await readPermissionRequests(exec, since)) {
-    if (request.app !== app.bundleId || answered.has(request.service)) continue;
+    if (request.settingsOnly || answered.has(request.service)) continue;
+    if (request.app && request.app !== app.bundleId) continue;
     answered.add(request.service);
     permissions.push({ service: request.service, recorded: "nothing", status: "no-prompt" });
   }
@@ -166,7 +178,7 @@ export async function runPermissionTest(
     macosVersion,
     app: opts.app,
     bundleId,
-    passed: runs.every((r) => r.appStillRunning && r.permissions.every((p) => p.status === "pass" || p.status === "manual")),
+    passed: runs.every((r) => r.appStillRunning && r.permissions.every((p) => p.status !== "fail" && p.status !== "no-prompt")),
     runs,
   };
   const jsonPath = join(opts.outputDir, "report.json");
@@ -181,6 +193,7 @@ const RESULT_TEXT: Record<PermissionResult["status"], string> = {
   fail: "**fail**",
   manual: "only System Settings can allow it",
   "no-prompt": "**fail**, macOS closed the prompt by itself",
+  unverified: "pressed, but macOS does not log which answer it saved",
 };
 
 export function formatPermissionReport(report: PermissionTestReport): string {

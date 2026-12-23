@@ -82,6 +82,8 @@ const { openRfbConnection } = await import(`${process.env.ROOT}/dist/transport/t
 const target = loadConfig().targets.ci;
 const { client, close } = await openRfbConnection(target);
 await client.captureRawFrame();
+// The login window drops keys while it is still appearing.
+await new Promise((r) => setTimeout(r, 8000));
 await client.typeText(process.env.TEST_USER, 40);
 await client.pressShortcut("tab");
 await client.typeText(resolveSecret(target.loginPasswordRef, "test user"), 40);
@@ -90,12 +92,14 @@ await client.confirmInput();
 close();
 EOF
 
+# A new desktop can take a minute before it sends its first picture.
 for _ in $(seq 1 30); do
-  if ssh -o BatchMode=yes "$TEST_USER@$HOST" 'pgrep -u "$(id -u)" -x Dock' >/dev/null; then
+  if ssh -o BatchMode=yes "$TEST_USER@$HOST" 'pgrep -u "$(id -u)" -x Dock' >/dev/null &&
+    node "$ROOT/dist/cli.js" screenshot --target ci --out "$(mktemp -d)/ready.png" >/dev/null 2>&1; then
     echo "The desktop of $TEST_USER is ready. Control it with \`t3nokvm --target ci\`."
     exit 0
   fi
   sleep 2
 done
-echo "The desktop of $TEST_USER did not appear within a minute." >&2
+echo "The desktop of $TEST_USER did not appear in time." >&2
 exit 1

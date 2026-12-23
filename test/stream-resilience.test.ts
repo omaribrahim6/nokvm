@@ -21,6 +21,13 @@ import {
 } from "./helpers/scripted-rfb-server.js";
 
 const cleanups: Array<() => Promise<void> | void> = [];
+
+function pretendMacosVersion(version: string): void {
+  const execShell = vi
+    .spyOn(TargetExecutor.prototype, "execShell")
+    .mockResolvedValue({ stdout: `${version}\n`, stderr: "", exitCode: 0 });
+  cleanups.push(() => execShell.mockRestore());
+}
 const prevConfigDir = process.env["T3NOKVM_CONFIG_DIR"];
 
 afterEach(async () => {
@@ -290,6 +297,7 @@ describe("Web KVM input and status API", () => {
       body: JSON.stringify(body),
     });
   const startSmall = async () => {
+    pretendMacosVersion("15.7.4");
     const rfb = await startScriptedRfbServer(
       8,
       8,
@@ -353,7 +361,8 @@ describe("Web KVM input and status API", () => {
 });
 
 describe("One-shot input", () => {
-  async function startInputServer() {
+  async function startInputServer(macosVersion = "15.7.4") {
+    pretendMacosVersion(macosVersion);
     const pixels = makePatternRgba(16, 16);
     const server = await startScriptedRfbServer(
       16,
@@ -377,6 +386,25 @@ describe("One-shot input", () => {
   it("does not hang up until the Mac has read the last event", async () => {
     const { server, executor } = await startInputServer();
     await executor.withRfb((client) => client.move(7, 9));
+    expect(server.inputs).toEqual([{ x: 7, y: 9, mask: 0 }]);
+  });
+
+  it("holds input back while macOS 26 would ignore it", async () => {
+    const { server, executor } = await startInputServer("26.7.3");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    cleanups.push(() => void vi.useRealTimers());
+    const network = () => new Promise((r) => setImmediate(r));
+    let connected = false;
+    const typing = executor.withRfb(async (client) => {
+      connected = true;
+      await client.move(7, 9);
+    });
+    while (!connected) await network();
+    await vi.advanceTimersByTimeAsync(2000);
+    for (let i = 0; i < 20; i++) await network();
+    expect(server.inputs).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1000);
+    await typing;
     expect(server.inputs).toEqual([{ x: 7, y: 9, mask: 0 }]);
   });
 
