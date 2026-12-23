@@ -15,12 +15,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-26, part: probe.sh second login }
-          - { os: macos-26, part: desktop.sh many }
-          - { os: macos-26, part: desktop.sh special }
-          - { os: macos-15, part: probe.sh second login }
-          - { os: macos-15, part: desktop.sh many }
-          - { os: macos-15, part: desktop.sh special }
+          - { os: macos-26, part: prompt-changelog/run.sh }
+          - { os: macos-15, part: prompt-changelog/run.sh }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -32,5 +28,5 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.os }} ${{ matrix.part }}
-          path: probe-out
+          name: prompts-${{ matrix.os }}
+          path: prompt-report

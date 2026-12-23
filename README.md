@@ -108,6 +108,7 @@ See [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
 ## Documentation
 
 - [T3 Code Setup & 21-Tool MCP Reference](docs/T3_CODE_SETUP.md)
+- [Guides: stop typing your Mac password, help a relative with their Mac](docs/GUIDES.md)
 - [Empirical macOS Prompt Matrix](docs/PROMPT_MATRIX.md)
 - [Architecture, Watchdog, Power & DFU](docs/ARCHITECTURE.md)
 - [Research Notes (X Thread & macOS Internals)](docs/RESEARCH.md)

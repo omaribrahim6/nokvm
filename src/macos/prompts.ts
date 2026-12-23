@@ -301,6 +301,17 @@ export async function detectProtectedPrompts(
   }
 }
 
+const PROMPT_REQUESTER_COMMAND = `/usr/bin/log show --last 10m --info --style compact --predicate 'process == "SecurityAgent" AND eventMessage BEGINSWITH "Will use icon for path: "'`;
+
+/**
+ * The program that opened the latest administrator prompt, as macOS logged it (measured on macOS
+ * 15.8.3 and 26.7.3, 2026-12-23). Undefined when macOS does not say or the log cannot be read.
+ */
+export async function readPromptRequester(exec: TargetExecutor): Promise<string | undefined> {
+  const res = await exec.execShell(PROMPT_REQUESTER_COMMAND, { timeoutMs: 10_000 }).catch(() => null);
+  return res?.stdout.match(/(?<=Will use icon for path: ).+/g)?.at(-1)?.trim();
+}
+
 const SECURE_INPUT_MARKER = "--- secure-input ---";
 
 /**

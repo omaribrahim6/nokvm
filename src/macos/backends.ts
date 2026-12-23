@@ -18,7 +18,7 @@ import {
   type MacHealthReport,
 } from "./health.js";
 import { LAYOUT_DEPENDENT_KEYS, withAsciiLayout } from "./input-source.js";
-import { inspectFocus, type FocusInspectionResult } from "./prompts.js";
+import { inspectFocus, readPromptRequester, type FocusInspectionResult } from "./prompts.js";
 
 export type CoordinateSpace = "logical" | "framebuffer";
 
@@ -133,6 +133,8 @@ export interface InputResult {
   action: string;
   details: string;
   warning?: string;
+  /** The program whose administrator prompt received the password, when macOS names it. */
+  requestedBy?: string;
 }
 
 const MAX_TEXT_LENGTH = 4096;
@@ -661,6 +663,8 @@ export async function performBrokeredUnlock(
     await verifyFocus("initial focus check");
   }
 
+  const requester = screenLocked ? undefined : readPromptRequester(exec);
+
   const password = resolveSecret(
     exec.target.loginPasswordRef,
     `macOS login password for ${exec.target.id}`,
@@ -689,6 +693,7 @@ export async function performBrokeredUnlock(
       backendUsed: "driverkit",
       action: "unlock-session",
       details: "Injected owner-brokered password + Return via DriverKit VirtualHID (secret redacted)",
+      requestedBy: await requester,
     };
   }
 
@@ -715,6 +720,7 @@ export async function performBrokeredUnlock(
     backendUsed: "rfb",
     action: "unlock-session",
     details: "Injected owner-brokered password + Return via native RFB screensharingd (secret redacted)",
+    requestedBy: await requester,
     ...(screenLocked && relocksOnDisconnect(health)
       ? {
           warning:

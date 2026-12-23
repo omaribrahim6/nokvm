@@ -188,6 +188,28 @@ export async function runPermissionTest(
   return { report, jsonPath, markdownPath };
 }
 
+const CHOICE_TEXT: Record<PermissionChoice, string> = { allow: "Allow", deny: "Don't Allow" };
+
+/** Lists what an app's prompts do differently than in an earlier report. The order is ignored. */
+export function comparePermissionReports(before: PermissionTestReport, after: PermissionTestReport): string[] {
+  const describe = (report: PermissionTestReport): Map<string, string> => {
+    const facts = new Map<string, string>();
+    for (const run of report.runs) {
+      const choice = CHOICE_TEXT[run.choice];
+      facts.set(`${choice}, app afterwards`, run.appStillRunning ? "still running" : "not running");
+      for (const { service, recorded, status, prompt } of run.permissions) {
+        const window = prompt ? `, ${prompt.width}x${prompt.height} prompt from ${prompt.process}` : "";
+        facts.set(`${choice}, ${service}`, `${status}, recorded ${recorded}${window}`);
+      }
+    }
+    return facts;
+  };
+  const [old, now] = [describe(before), describe(after)];
+  return [...new Set([...old.keys(), ...now.keys()])]
+    .filter((key) => old.get(key) !== now.get(key))
+    .map((key) => `${key}: was "${old.get(key) ?? "not asked"}", now "${now.get(key) ?? "not asked"}"`);
+}
+
 const RESULT_TEXT: Record<PermissionResult["status"], string> = {
   pass: "pass",
   fail: "**fail**",
@@ -206,7 +228,7 @@ export function formatPermissionReport(report: PermissionTestReport): string {
     `- **Generated**: ${report.generatedAt}`,
   ];
   for (const r of report.runs) {
-    lines.push("", `## ${r.choice === "allow" ? "Allow" : "Don't Allow"}`, "");
+    lines.push("", `## ${CHOICE_TEXT[r.choice]}`, "");
     if (r.permissions.length === 0) lines.push("The app asked for no permission.");
     else lines.push("| Permission | macOS recorded | Result | Prompt |", "| --- | --- | --- | --- |");
     for (const p of r.permissions) {
