@@ -73,7 +73,7 @@ describe("findPermissionButton", () => {
 });
 
 /** A Mac whose app asks for `services` in turn; `press` decides what a click makes macOS record. */
-function fakeMac(services: string[], press: (side: "left" | "right") => [number, number], opts: { crashes?: boolean; cancelled?: boolean } = {}) {
+function fakeMac(services: string[], press: (side: "left" | "right") => [number, number], opts: { crashes?: boolean; cancelled?: boolean; allAtOnce?: boolean } = {}) {
   const exec = new TargetExecutor(TargetConfigSchema.parse({ id: "mac", mode: "ssh", host: "10.0.0.7" }));
   const scripts: string[] = [];
   let log: string[] = [];
@@ -86,7 +86,7 @@ function fakeMac(services: string[], press: (side: "left" | "right") => [number,
   const next = () => {
     open = queue.shift();
     if (!open) return;
-    log.push(asked(`${launches}.${queue.length}`, open));
+    if (!opts.allAtOnce) log.push(asked(`${launches}.${queue.length}`, open));
     if (opts.cancelled) {
       log.push(result(`${launches}.${queue.length}`, 0, 13));
       open = undefined;
@@ -104,6 +104,7 @@ function fakeMac(services: string[], press: (side: "left" | "right") => [number,
       running = true;
       log = [];
       queue = [...services];
+      if (opts.allAtOnce) log = services.map((s, i) => asked(`${launches}.${services.length - 1 - i}`, s));
       next();
     }
     if (script.includes("log show")) return ok(log.join("\n"));
@@ -157,6 +158,13 @@ describe("runPermissionTest", () => {
     expect(readFileSync(markdownPath, "utf8")).toContain("| Camera | allowed | pass | [screenshot](allow-2.png) |");
   });
 
+  it("keeps apart several requests that wait at the same time", async () => {
+    const { exec } = fakeMac(["Camera", "Calendar", "Photos"], honest, { allAtOnce: true });
+    const { report } = await runTest(exec);
+    expect(report.passed).toBe(true);
+    expect(report.runs[0]?.permissions.map((p) => p.service)).toEqual(["Camera", "Calendar", "Photos"]);
+  });
+
   it("fails when macOS records something else than was pressed", async () => {
     const { exec } = fakeMac(["Microphone"], () => [0, 2]);
     const { report } = await runTest(exec);
@@ -191,7 +199,7 @@ describe("answerPermissionPrompt", () => {
     const { exec } = fakeMac(["Microphone"], honest);
     await exec.execShell("open x");
     await expect(answerPermissionPrompt(exec, { choice: "allow", app: "com.example.other", since: "x" })).rejects.toThrow(
-      /is for dev\.example\.PermApp/,
+      /dev\.example\.PermApp is waiting for a permission too/,
     );
     expect(exec.withRfb).not.toHaveBeenCalled();
   });

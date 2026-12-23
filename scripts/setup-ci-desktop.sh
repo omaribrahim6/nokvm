@@ -82,6 +82,8 @@ const { openRfbConnection } = await import(`${process.env.ROOT}/dist/transport/t
 const target = loadConfig().targets.ci;
 const { client, close } = await openRfbConnection(target);
 await client.captureRawFrame();
+// The login window drops keys while it is still appearing.
+await new Promise((r) => setTimeout(r, 8000));
 await client.typeText(process.env.TEST_USER, 40);
 await client.pressShortcut("tab");
 await client.typeText(resolveSecret(target.loginPasswordRef, "test user"), 40);
