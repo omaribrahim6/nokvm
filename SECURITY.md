@@ -15,7 +15,7 @@ Be honest about what OS isolation boundary you are running in. Software policy c
 ## Core Safeguards
 
 1. **No TCC Database Tampering or SIP Bypass**
-   - `t3nokvm` never disables SIP, never modifies `TCC.db` directly, and never exploits OS vulnerabilities.
+   - `t3nokvm` never disables SIP, never modifies `TCC.db` directly, and never exploits OS vulnerabilities. One script is an exception: `scripts/setup-ci-desktop.sh` prepares throwaway CI machines, where nobody can turn on Screen Sharing by hand. It adds two rows to `TCC.db` and refuses to run unless `CI=true`.
    - Initial host enablement (Remote Login, Screen Sharing, optional DriverKit system extension) requires explicit one-time physical owner consent on the Mac.
 
 2. **Server-Side, Fail-Closed Protected Prompt Enforcement**
@@ -29,6 +29,8 @@ Be honest about what OS isolation boundary you are running in. Software policy c
    - Generated configs (`print-t3-config`, `init`) avoid environment-variable secrets and recommend macOS Keychain or a `0600` secret file (POSIX modes are advisory on Windows; use appropriate ACLs). `init` stores a secret file reference but does not create the secret file; create it with hidden stdin input (`read -r -s`) so the password never enters shell history or argv. `t3nokvm doctor` and `mac_status` warn whenever `env` secrets or loose file permissions are detected.
    - `mac_app_login` types a saved app password only while the app in front holds secure keyboard input and satisfies the code-signing requirement the owner enrolled with `t3nokvm app-login add`. The check runs again right before typing. Without Accessibility permission the helper cannot name the exact field, so the guarantee is per app, not per field.
    - Honest limit: after typing, the app has the password. An app with a "show password" button can put it on screen, where the agent can see it in a screenshot. Browsers are refused at enrollment, because their signature does not say which website a field belongs to; an app that shows web pages without registering for web links has the same problem and is not detected, so do not enroll one.
+
+   - A verified prompt is genuine, but any program can open one. When macOS names that program in its log, `mac_unlock_session` returns it as `requestedBy` and the audit log records it. This is information after the fact and never blocks.
 
 4. **Strict Transport & RFB Anti-Downgrade**
    - `sshHostKeyStrict` defaults to `true` (`StrictHostKeyChecking=yes`). Pre-boot FileVault SSH unlock unconditionally refuses to run when `sshHostKeyStrict` is `false`.

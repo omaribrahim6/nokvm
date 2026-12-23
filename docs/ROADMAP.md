@@ -17,4 +17,10 @@ A hardware KVM sees pixels. t3nokvm also knows which process is asking, checks i
 | 5 | **Never type your Mac password again** | Password-stealing malware on macOS shows fake password dialogs. An owner who lets the broker do all the typing has no habit left to exploit. | Mostly packaging: the broker already refuses look-alike dialogs. |
 | 6 | **Family tech support** | An agent fixes a relative's Mac while they watch. | Mostly packaging: a setup guide over Tailscale and the web console on a phone. |
 
-**Known gap:** the identity check proves that a macOS prompt is genuine, not that the program behind it deserves the password. Any process can raise a real administrator prompt. With `unlock-session` or `full-access`, an agent therefore has administrator rights on that Mac.
+**Status on 2026-12-23:** ideas 1, 2, 3, 5 and 6 are built. Permission prompts that only System Settings can allow, such as Screen Recording, are reported but not switched on.
+
+**Known gap:** the identity check proves that a macOS prompt is genuine, not that the program behind it deserves the password. Any process can raise a real administrator prompt. With `unlock-session` or `full-access`, an agent therefore has administrator rights on that Mac. Since 2026-12-23 the result and the audit log name the program that opened the prompt, without blocking it.
+
+## 2026-12-23: A separate desktop for the agent
+
+Found while testing on GitHub's Macs: signing in to Screen Sharing as a second user opens a separate desktop, which t3nokvm can see and control while the owner keeps using their own. An agent could work on the same Mac without taking over the screen. Two limits measured on macOS 15.8.3 and 26.7.3: macOS closes Allow and Don't Allow prompts at once on such a desktop, and it is not yet known how well typing works there on macOS 26.
