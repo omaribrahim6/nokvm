@@ -84,6 +84,7 @@ export async function performAppLogin(
 
   const password = resolveSecret(login.passwordRef, `app login "${opts.name}"`);
   await exec.withRfb(async (client) => {
+    await client.waitUntilInputWorks();
     await verifyAppPasswordField(exec, opts.name, login.requirement);
     await client.typeText(password, 25);
     if (opts.submit ?? true) {

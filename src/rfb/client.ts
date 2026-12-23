@@ -319,6 +319,8 @@ export class RfbClient {
   private lastPointerX = 0;
   private lastPointerY = 0;
   private unconfirmedInput = false;
+  private inputDelay: () => Promise<void> = async () => {};
+  private inputReady: Promise<void> | undefined;
   private lastPointerMask = 0;
   private closed = false;
 
@@ -1088,6 +1090,20 @@ export class RfbClient {
     });
   }
 
+  /** Runs `wait` once, before the first click or key of this connection. */
+  delayFirstInput(wait: () => Promise<void>): void {
+    this.inputDelay = wait;
+  }
+
+  /**
+   * Resolves once the Mac takes clicks and keys. They wait for this by themselves. Call it before
+   * checking what has focus, so that nothing is waited for between the check and the typing.
+   */
+  waitUntilInputWorks(): Promise<void> {
+    this.inputReady ??= this.inputDelay();
+    return this.inputReady;
+  }
+
   async sendPointerEvent(x: number, y: number, buttonMask: number): Promise<void> {
     this.ensureConnected();
     if (!Number.isFinite(x) || !Number.isFinite(y)) {
@@ -1104,6 +1120,7 @@ export class RfbClient {
     buf.writeUInt16BE(clampedX, 2);
     buf.writeUInt16BE(clampedY, 4);
     this.unconfirmedInput = true;
+    await this.waitUntilInputWorks();
     await this.writeAll(buf);
   }
 
@@ -1183,6 +1200,7 @@ export class RfbClient {
     buf.writeUInt16BE(0, 2);
     buf.writeUInt32BE(this.isApple() && ks === XK_SPACE ? XK_KP_SPACE : ks, 4);
     this.unconfirmedInput = true;
+    await this.waitUntilInputWorks();
     await this.writeAll(buf);
   }
 

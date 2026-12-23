@@ -1,10 +1,14 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TargetConfigSchema } from "../src/config/schema.js";
 import { RfbPool, type RfbPoolOptions } from "../src/transport/rfb-pool.js";
 import { TargetExecutor } from "../src/transport/target.js";
 import { makePatternRgba, rfbUpdateMsg, startScriptedRfbServer } from "./helpers/scripted-rfb-server.js";
 
 const cleanups: Array<() => Promise<void> | void> = [];
+beforeEach(() => {
+  const macos15 = vi.spyOn(TargetExecutor.prototype, "execShell").mockResolvedValue({ stdout: "15.7.4\n", stderr: "", exitCode: 0 });
+  cleanups.push(() => macos15.mockRestore());
+});
 afterEach(async () => {
   while (cleanups.length) await cleanups.pop()!();
 });
