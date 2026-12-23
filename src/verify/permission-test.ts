@@ -15,9 +15,10 @@ import { escapeCell, writeArtifact } from "./runner.js";
 
 export interface PermissionResult {
   service: string;
-  /** "not-answered" when macOS shows no Allow button for it, or decided by itself. */
-  recorded: "allowed" | "denied" | "limited" | "not-answered";
-  status: "pass" | "fail" | "manual";
+  /** "nothing" for a permission that only System Settings can allow, or that macOS did not wait for. */
+  recorded: "allowed" | "denied" | "limited" | "nothing";
+  /** "no-prompt" when macOS closed the prompt by itself before it could be answered. */
+  status: "pass" | "fail" | "manual" | "no-prompt";
   screenshot?: string;
 }
 
@@ -99,7 +100,7 @@ async function runChoice(
       deadline = Date.now() + opts.waitMs;
       if (prompt.ownerName === SETTINGS_PROMPT) {
         await closeSettingsPrompt(exec, prompt);
-        permissions.push({ service: "See screenshot", recorded: "not-answered", status: "manual", screenshot });
+        permissions.push({ service: "See screenshot", recorded: "nothing", status: "manual", screenshot });
         await new Promise((r) => setTimeout(r, 1500));
         continue;
       }
@@ -115,7 +116,7 @@ async function runChoice(
   for (const request of await readPermissionRequests(exec, since)) {
     if (request.app !== app.bundleId || answered.has(request.service)) continue;
     answered.add(request.service);
-    permissions.push({ service: request.service, recorded: "not-answered", status: "manual" });
+    permissions.push({ service: request.service, recorded: "nothing", status: "no-prompt" });
   }
   return {
     choice,
@@ -162,7 +163,7 @@ export async function runPermissionTest(
     macosVersion,
     app: opts.app,
     bundleId,
-    passed: runs.every((r) => r.appStillRunning && r.permissions.every((p) => p.status !== "fail")),
+    passed: runs.every((r) => r.appStillRunning && r.permissions.every((p) => p.status === "pass" || p.status === "manual")),
     runs,
   };
   const jsonPath = join(opts.outputDir, "report.json");
@@ -171,6 +172,13 @@ export async function runPermissionTest(
   writeArtifact(markdownPath, formatPermissionReport(report));
   return { report, jsonPath, markdownPath };
 }
+
+const RESULT_TEXT: Record<PermissionResult["status"], string> = {
+  pass: "pass",
+  fail: "**fail**",
+  manual: "only System Settings can allow it",
+  "no-prompt": "**fail**, macOS closed the prompt by itself",
+};
 
 export function formatPermissionReport(report: PermissionTestReport): string {
   const lines = [
@@ -186,9 +194,8 @@ export function formatPermissionReport(report: PermissionTestReport): string {
     if (r.permissions.length === 0) lines.push("The app asked for no permission.");
     else lines.push("| Permission | macOS recorded | Result | Prompt |", "| --- | --- | --- | --- |");
     for (const p of r.permissions) {
-      const result = p.status === "manual" ? "answer it in System Settings" : p.status;
       lines.push(
-        `| ${escapeCell(p.service)} | ${p.recorded} | ${result} | ${p.screenshot ? `[screenshot](${p.screenshot})` : ""} |`,
+        `| ${escapeCell(p.service)} | ${p.recorded} | ${RESULT_TEXT[p.status]} | ${p.screenshot ? `[screenshot](${p.screenshot})` : ""} |`,
       );
     }
     lines.push("", `App afterwards: ${r.appStillRunning ? "still running" : "**not running, it quit or crashed**"} ([screenshot](${r.screenshot}))`);

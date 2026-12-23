@@ -7,7 +7,9 @@ nokvm() { node dist/cli.js "$@" --target ci; }
 sessions() { ioreg -n Root -d1 -w0 | sed -n 's/.*"IOConsoleUsers" = //p' | tr '{' '\n' | grep -o '"kCGSSessionOnConsoleKey"=[A-Za-z]*\|"kCGSSessionUserNameKey"="[a-z0-9]*"\|"CGSSessionScreenIsLocked"=[A-Za-z]*' | tr '\n' ' '; echo; }
 shot() { nokvm screenshot --out "$O/$1.png" 2>&1 | tail -1; }
 swiftc -o /tmp/perm .github/perm.swift 2>&1 | grep error &
-say "second desktop"; bash scripts/setup-ci-desktop.sh; wait; sessions
+swiftc -o /tmp/switch .github/switch.swift 2>&1 | grep error &
+say "second desktop"; [ "$1" = login-first ] && { wait; /tmp/switch loginwindow; sleep 3; sessions; }
+bash scripts/setup-ci-desktop.sh; wait; sessions
 mac() { ssh -o BatchMode=yes "t3test@$(ipconfig getifaddr en0)" "$@" < /dev/null; }
 mkdir -p $A/PermApp.app/Contents/MacOS
 cat > $A/PermApp.app/Contents/Info.plist <<P
@@ -36,11 +38,21 @@ reset)
     sed -i '' "s/\"sshUser\": \"t3test\"/\"sshUser\": \"runner\"/; s/\"mode\": \"ssh\"/\"mode\": \"local\"/" "$C/config.json"
     shot 1; sessions; shot 2; prompt_test console; sessions
   fi ;;
-switch)
-  ls -l "/System/Library/CoreServices/Menu Extras/User.menu/Contents/Resources/CGSession" /System/Library/CoreServices/RemoteManagement/AppleVNCServer.bundle 2>&1 | head -3
-  "/System/Library/CoreServices/Menu Extras/User.menu/Contents/Resources/CGSession" -switchToUserID "$(id -u t3test)"; echo "switch exit $?"
-  sleep 4; sessions; shot 1
-  nokvm unlock 2>&1 | tail -4; sleep 4; sessions; shot 2
+switch-after)
+  /tmp/switch user "$(id -u t3test)"; sleep 4; sessions; shot 1
+  nokvm unlock 2>&1 | tail -4 | cut -c1-200; sleep 3; sessions; shot 2
   prompt_test switched; sessions ;;
+login-first)
+  shot 1; nokvm unlock 2>&1 | tail -4 | cut -c1-200; sleep 5; sessions; shot 2
+  prompt_test login; sessions ;;
+trigger)
+  mac 'cat > /tmp/p.plist <<P
+<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>Label</key><string>dev.example.trigger</string><key>RunAtLoad</key><true/><key>ProgramArguments</key><array><string>/usr/bin/osascript</string><string>-e</string><string>do shell script "true" with administrator privileges</string></array></dict></plist>
+P
+launchctl bootstrap gui/$(id -u) /tmp/p.plist'; sleep 5; shot 1
+  mac "/usr/bin/log show --last 1m --style compact --info --debug --predicate 'process == \"SecurityAgent\" AND subsystem == \"com.apple.Authorization\"'" | cut -c1-240 | head -40
+  echo "--- without --debug"; mac "/usr/bin/log show --last 1m --style compact --info --predicate 'process == \"SecurityAgent\" AND eventMessage CONTAINS \"path\"'" | cut -c1-240 | head
+  echo "--- authd"; mac "/usr/bin/log show --last 1m --style compact --info --predicate 'process == \"authd\" AND (eventMessage CONTAINS \"osascript\" OR eventMessage CONTAINS \"client\")'" | cut -c1-240 | head
+  nokvm unlock 2>&1 | tail -3 | cut -c1-200 ;;
 esac
 exit 0
