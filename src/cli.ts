@@ -69,6 +69,7 @@ import {
   type Capability,
 } from "./security/policy.js";
 import { inspectTargetSecretWarnings, readSecretFile } from "./security/secrets.js";
+import { RfbPool } from "./transport/rfb-pool.js";
 import { defaultLocalUsername, shellQuote, TargetExecutor } from "./transport/target.js";
 import { startWebUiServer } from "./ui/server.js";
 import { PERMISSION_TEST_WAIT_SECONDS, runPermissionTest } from "./verify/permission-test.js";
@@ -1204,11 +1205,13 @@ export async function runCli(argv: string[], io: CliRuntimeIo = {}): Promise<voi
       throw new Error("Invalid --wait. Use 1 to 300 seconds.");
     }
     enforcePolicy("protected-prompt", "test-permissions", { app });
-    const { report, markdownPath } = await runPermissionTest(exec, {
+    // One connection for the whole test, which looks at the screen and clicks dozens of times.
+    const connections = new RfbPool({ isKilled: () => policy.isKilled() });
+    const { report, markdownPath } = await runPermissionTest(new TargetExecutor(target, connections), {
       app,
       outputDir: flags.get("out") ?? `./permission-reports/${target.id}-${Date.now()}`,
       waitSeconds,
-    });
+    }).finally(() => connections.closeAll());
     stdout(readFileSync(markdownPath, "utf8"));
     stdout(`Report and screenshots: ${dirname(markdownPath)}`);
     if (!report.passed) process.exitCode = 1;
