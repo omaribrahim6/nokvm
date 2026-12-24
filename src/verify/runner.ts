@@ -476,7 +476,7 @@ export async function runMacVerificationSuite(
   return { report, jsonPath, markdownPath };
 }
 
-function escapeCell(text: string): string {
+export function escapeCell(text: string): string {
   return text.replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/\r\n|\r|\n/g, "<br>");
 }
 

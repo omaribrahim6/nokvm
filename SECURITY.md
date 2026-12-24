@@ -15,7 +15,7 @@ Be honest about what OS isolation boundary you are running in. Software policy c
 ## Core Safeguards
 
 1. **No TCC Database Tampering or SIP Bypass**
-   - `t3nokvm` never disables SIP, never modifies `TCC.db` directly, and never exploits OS vulnerabilities.
+   - `t3nokvm` never disables SIP, never modifies `TCC.db` directly, and never exploits OS vulnerabilities. One script is an exception: `scripts/setup-ci-desktop.sh` prepares throwaway CI machines, where nobody can turn on Screen Sharing by hand. It adds two rows to `TCC.db` and refuses to run unless `CI=true`.
    - Initial host enablement (Remote Login, Screen Sharing, optional DriverKit system extension) requires explicit one-time physical owner consent on the Mac.
 
 2. **Server-Side, Fail-Closed Protected Prompt Enforcement**

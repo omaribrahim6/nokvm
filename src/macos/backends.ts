@@ -102,6 +102,22 @@ async function resolveRfbCoords(
   return displays.length > 0 ? toFramebufferPoint(displays, x, y) : { x, y };
 }
 
+/** The brightness (0 to 255) of the screen at each of the given desktop points. */
+export async function readBrightness(
+  exec: TargetExecutor,
+  points: { x: number; y: number }[],
+): Promise<number[]> {
+  return exec.withRfb(async (client) => {
+    const frame = await client.captureRawFrame();
+    const displays = await displaysOrMain(exec, frame.displays, frame);
+    return points.map((point) => {
+      const { x, y } = displays.length > 0 ? toFramebufferPoint(displays, point.x, point.y) : point;
+      const at = (Math.round(y) * frame.width + Math.round(x)) * 4;
+      return (frame.rgba[at]! + frame.rgba[at + 1]! + frame.rgba[at + 2]!) / 3;
+    });
+  });
+}
+
 /** Rounded global macOS coordinates for the helpers, which measure from the main screen's corner. */
 async function toQuartzPoint(
   exec: TargetExecutor,
