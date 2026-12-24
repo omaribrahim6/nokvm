@@ -9,6 +9,7 @@ import {
   getOwnerPublicKeyPath,
   getSystemKillSwitchPath,
   loadConfig,
+  policyModeFor,
   resolveTarget,
 } from "../config/store.js";
 import {
@@ -442,7 +443,7 @@ export async function startWebUiServer(options: StartUiOptions = {}): Promise<{
     const target = resolveTarget(config, options.targetId);
     const exec = new TargetExecutor(target);
     const policy = new PolicyEngine(
-      config.policyMode,
+      policyModeFor(config, target.id),
       getKillSwitchPath(config),
       getLeasesPath(config),
       {
@@ -737,7 +738,7 @@ export async function startWebUiServer(options: StartUiOptions = {}): Promise<{
         ]);
         sendJson(res, 200, {
           target: target.id,
-          policyMode: config.policyMode,
+          policyMode: policy.mode,
           killSwitchActive: policy.isKilled(),
           streamConnected: session.isActive(),
           activeLeases: policy.listActiveLeases(),

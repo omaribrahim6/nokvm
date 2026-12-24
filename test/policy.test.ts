@@ -2,8 +2,9 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { PolicyModeSchema } from "../src/config/schema.js";
 import { AuditLogger } from "../src/security/audit.js";
-import { PolicyEngine } from "../src/security/policy.js";
+import { ALL_CAPABILITIES, PolicyEngine } from "../src/security/policy.js";
 
 const tempDirs: string[] = [];
 function makeTempDir(): string {
@@ -128,12 +129,22 @@ describe("PolicyEngine and AuditLogger", () => {
     expect(policy.verifyLeasesIntegrity().valid).toBe(false);
   });
 
+  it("full access needs no lease for any capability, until the kill switch is engaged", () => {
+    const dir = makeTempDir();
+    const mode = PolicyModeSchema.parse("autonomous-lab");
+    const policy = new PolicyEngine(mode, join(dir, "KILL"), join(dir, "leases.json"));
+    expect(mode).toBe("full-access");
+    expect(ALL_CAPABILITIES.every((cap) => policy.evaluate(cap, "mac").allowed)).toBe(true);
+    policy.engageKillSwitch();
+    expect(ALL_CAPABILITIES.some((cap) => policy.evaluate(cap, "mac").allowed)).toBe(false);
+  });
+
   it("enforces system kill switch file even when local kill switch is disengaged", () => {
     const dir = makeTempDir();
     const localKill = join(dir, "KILL");
     const systemKill = join(dir, "SYSTEM_KILL");
     const leasesFile = join(dir, "leases.json");
-    const policy = new PolicyEngine("autonomous-lab", localKill, leasesFile, {
+    const policy = new PolicyEngine("full-access", localKill, leasesFile, {
       systemKillSwitchFile: systemKill,
     });
 

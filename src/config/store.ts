@@ -18,6 +18,7 @@ import { basename, dirname, join } from "node:path";
 import {
   SystemPolicyConfigSchema,
   T3NoKVMConfigSchema,
+  type PolicyMode,
   type SystemPolicyConfig,
   type T3NoKVMConfig,
   type TargetConfig,
@@ -232,12 +233,19 @@ export function loadConfig(): T3NoKVMConfig {
     : T3NoKVMConfigSchema.parse({});
 
   const systemPolicy = loadSystemPolicy();
-  if (!systemPolicy) {
-    return base;
-  }
+  return systemPolicy ? applySystemPolicy(base, systemPolicy) : base;
+}
 
+/** The root-owned policy wins over the user's config, including any mode set for a single Mac. */
+export function applySystemPolicy(
+  base: T3NoKVMConfig,
+  systemPolicy: SystemPolicyConfig,
+): T3NoKVMConfig {
   return T3NoKVMConfigSchema.parse({
     ...base,
+    targets: Object.fromEntries(
+      Object.entries(base.targets).map(([id, target]) => [id, { ...target, policyMode: undefined }]),
+    ),
     policyMode: systemPolicy.policyMode,
     leasesFile: systemPolicy.leasesFile,
     ownerKeyFile: systemPolicy.ownerKeyFile,
@@ -285,6 +293,10 @@ export function saveConfig(config: T3NoKVMConfig): void {
     }
     throw err;
   }
+}
+
+export function policyModeFor(config: T3NoKVMConfig, targetId: string): PolicyMode {
+  return config.targets[targetId]?.policyMode ?? config.policyMode;
 }
 
 export function resolveTarget(config: T3NoKVMConfig, targetId?: string): TargetConfig {

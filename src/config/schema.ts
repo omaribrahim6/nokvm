@@ -1,11 +1,9 @@
 import { z } from "zod";
 
-export const PolicyModeSchema = z.enum([
-  "observe",
-  "standard",
-  "owner-approved",
-  "autonomous-lab",
-]);
+/** `autonomous-lab` is the name `full-access` had before 2026-12-23; existing configs keep working. */
+export const PolicyModeSchema = z
+  .enum(["observe", "standard", "owner-approved", "full-access", "autonomous-lab"])
+  .transform((mode) => (mode === "autonomous-lab" ? "full-access" : mode));
 
 export type PolicyMode = z.infer<typeof PolicyModeSchema>;
 
@@ -88,6 +86,8 @@ export type PowerPlugConfig = z.infer<typeof PowerPlugConfigSchema>;
 
 export const TargetConfigSchema = z.object({
   id: z.string().min(1).regex(/^[a-zA-Z0-9._-]+$/),
+  /** Overrides the config-wide `policyMode` for this Mac. */
+  policyMode: PolicyModeSchema.optional(),
   mode: z.enum(["local", "ssh"]).default("local"),
   host: SafeHostSchema.default("127.0.0.1"),
   sshUser: SafeSshUserSchema.optional(),

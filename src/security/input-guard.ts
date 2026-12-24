@@ -1,4 +1,3 @@
-import type { PolicyMode } from "../config/schema.js";
 import {
   detectProtectedPrompts,
   inspectFocus as defaultInspectFocus,
@@ -13,7 +12,6 @@ export interface InputGuardContext {
   actor: string;
   exec: TargetExecutor;
   policy: PolicyEngine;
-  policyMode: PolicyMode;
   audit: AuditLogger;
   inspectPrompts?: (exec: TargetExecutor) => Promise<PromptInspectionResult>;
   inspectFocus?: (exec: TargetExecutor) => Promise<FocusInspectionResult>;
@@ -32,7 +30,7 @@ export async function enforceInputGuard(
   const { actor, exec, policy, audit } = ctx;
   const targetId = exec.target.id;
 
-  if (policy.isKilled() || ctx.policyMode === "observe") {
+  if (policy.isKilled() || policy.mode === "observe") {
     const early = policy.evaluate("input", targetId);
     audit.record({
       actor,

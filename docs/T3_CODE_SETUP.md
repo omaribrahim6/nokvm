@@ -125,7 +125,30 @@ You can also install the bundled T3 Code agent skill from `skills/t3nokvm/SKILL.
 
 ---
 
-## Step 5: Owner Authorization Leases & Instant Kill Switch (CLI)
+## Step 5: Choose How Much Your Agent Asks
+
+Each Mac has its own policy mode. `init` asks once for a new Mac, and you can change it at any time:
+
+```bash
+t3nokvm policy full-access --target mini        # the agent does everything without asking
+t3nokvm policy owner-approved --target macbook  # the agent needs a lease for anything that changes the Mac
+t3nokvm policy --target mini                    # show the current mode
+```
+
+| Mode | What agents may do without asking |
+| --- | --- |
+| `full-access` | Everything, including unlocking the Mac and answering administrator prompts. Treat it as administrator access to that Mac. |
+| `standard` | Look, click and type. Protected prompts and passwords need a lease. |
+| `owner-approved` (default) | Look. Everything else needs a lease. |
+| `observe` | Look. Nothing else is possible. |
+
+In every mode the agent never sees your password, the password is only typed into the Lock Screen or a verified macOS prompt, `t3nokvm kill` stops everything, and actions are logged.
+
+- Switching a Mac to `full-access` needs an interactive terminal (plus Touch ID when `t3nokvm-macos` is installed on the controller), like `grant` does. After that nothing asks.
+- `full-access` was called `autonomous-lab` before 2026-12-23. The old name still works.
+- With the root-owned policy from `install-owner-boundary.sh`, the mode in `/var/db/t3nokvm/policy.json` applies to every Mac and per-Mac modes are ignored.
+
+### Leases and the kill switch
 
 In the default `owner-approved` policy mode:
 - Agents can always call read-only tools (`mac_status`, `mac_screenshot`, `mac_inspect_prompts`).

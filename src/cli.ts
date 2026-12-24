@@ -14,12 +14,14 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import {
   PolicyModeSchema,
   T3NoKVMConfigSchema,
   type PolicyMode,
   type SecretRef,
+  type T3NoKVMConfig,
   type TargetConfig,
 } from "./config/schema.js";
 import {
@@ -33,8 +35,11 @@ import {
   getOwnerPublicKeyPath,
   getSystemKillSwitchPath,
   loadConfig,
+  loadSystemPolicy,
+  policyModeFor,
   resolveTarget,
   saveConfig,
+  SYSTEM_POLICY_PATH,
 } from "./config/store.js";
 import {
   captureScreenshot,
@@ -81,6 +86,8 @@ export interface CliRuntimeIo {
   stdout?: (line: string) => void;
   stderr?: (line: string) => void;
   runBiometricAuth?: (helperPath: string, reason: string) => boolean;
+  /** Asks the owner a question in the terminal and returns the answer. */
+  ask?: (question: string) => Promise<string>;
   waitForever?: boolean;
   inspectPrompts?: InputGuardContext["inspectPrompts"];
   inspectFocus?: InputGuardContext["inspectFocus"];
@@ -163,7 +170,7 @@ function defaultRunBiometricAuth(helperPath: string, reason: string): boolean {
 }
 
 export function verifyOwnerCliAuthorization(opts: {
-  action: "grant" | "unkill";
+  action: "grant" | "unkill" | "policy full-access";
   stdinIsTTY: boolean;
   stdoutIsTTY: boolean;
   env: NodeJS.ProcessEnv;
@@ -172,6 +179,8 @@ export function verifyOwnerCliAuthorization(opts: {
   macosHelperPath?: string;
   reason: string;
   runBiometricAuth?: (helperPath: string, reason: string) => boolean;
+  /** Accepts the terminal alone on a Mac where the Touch ID helper is not installed yet. */
+  helperOptional?: boolean;
 }): void {
   const interactiveTty = opts.stdinIsTTY && opts.stdoutIsTTY;
   const tokenValid = verifyOwnerAuthToken(
@@ -190,6 +199,7 @@ export function verifyOwnerCliAuthorization(opts: {
     const helperPath = opts.macosHelperPath ?? OWNER_AUTH_HELPER_PATH;
     const runner = opts.runBiometricAuth ?? defaultRunBiometricAuth;
     if (!opts.runBiometricAuth && !isExecutableFile(helperPath)) {
+      if (opts.helperOptional) return;
       throw new Error(
         `macOS owner authentication helper is missing or not executable at ${helperPath} (fail-closed).`,
       );
@@ -242,6 +252,25 @@ function tryWriteSystemKillSwitchFile(filePath: string, reason: string): boolean
   }
 }
 
+function parsePolicyMode(value: string | undefined): PolicyMode {
+  const parsed = PolicyModeSchema.safeParse(value);
+  if (!parsed.success) {
+    throw new Error(
+      `Unknown policy mode "${value ?? ""}". Use full-access, owner-approved, standard or observe.`,
+    );
+  }
+  return parsed.data;
+}
+
+async function askInTerminal(question: string): Promise<string> {
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    return await rl.question(question);
+  } finally {
+    rl.close();
+  }
+}
+
 function buildPrintT3ConfigPayload(cliEntryPath: string): Record<string, unknown> {
   return {
     name: "t3nokvm",
@@ -270,6 +299,8 @@ Usage:
   t3nokvm init [--target <id>] [--host <ip>] [--user <macuser>] [--policy <mode>]
                [--password-file <path> | --password-keychain <service:account> | --password-env <VAR>]
                                              Create or update ~/.config/t3nokvm/config.json
+  t3nokvm policy [full-access | owner-approved | standard | observe] [--target <id>]
+                                             Show or set how much agents may do on one Mac without asking
   t3nokvm status [--target <id>]             Inspect target and policy status (observe capability)
   t3nokvm doctor [--target <id>] [--json]    Checklist of macOS RFB, pboard, Keychain, FileVault, helper, and secret safety (exit 1 on failures)
   t3nokvm grant --cap <cap1,cap2> [--target <id>] [--minutes <1..60>] [--reason <text>]
@@ -327,6 +358,39 @@ export async function runCli(argv: string[], io: CliRuntimeIo = {}): Promise<voi
     stdout(formatHelp());
     return;
   }
+
+  /** `grant` needs the owner, so switching a Mac to `full-access` does too. */
+  const authorizeFullAccess = (config: T3NoKVMConfig, targetId: string): void => {
+    const audit = new AuditLogger(getAuditLogPath(config));
+    const record = (decision: "allow" | "deny", reason: string): void => {
+      audit.record({
+        actor: "owner-cli",
+        target: targetId,
+        action: "policy",
+        capability: "policy-control",
+        decision,
+        reason,
+      });
+    };
+    try {
+      verifyOwnerCliAuthorization({
+        action: "policy full-access",
+        stdinIsTTY,
+        stdoutIsTTY,
+        env,
+        ownerAuthTokenFile: getOwnerAuthTokenPath(config),
+        platform,
+        macosHelperPath: OWNER_AUTH_HELPER_PATH,
+        reason: `Give agents full access to ${targetId}`,
+        runBiometricAuth: io.runBiometricAuth,
+        helperOptional: true,
+      });
+    } catch (err) {
+      record("deny", err instanceof Error ? err.message : String(err));
+      throw err;
+    }
+    record("allow", "Owner set policy mode to full-access");
+  };
 
   if (cmd === "mcp") {
     await startStdioMcpServer();
@@ -416,9 +480,19 @@ export async function runCli(argv: string[], io: CliRuntimeIo = {}): Promise<voi
     const host = flags.get("host") ?? "127.0.0.1";
     const user = flags.get("user") ?? defaultLocalUsername(env);
     const mode = host === "127.0.0.1" || host === "localhost" ? "local" : "ssh";
-    const policyMode = PolicyModeSchema.parse(
-      flags.get("policy") ?? existing.policyMode ?? "owner-approved",
-    ) as PolicyMode;
+    const existingTarget = existing.targets[targetId];
+    let policyMode = flags.has("policy")
+      ? parsePolicyMode(flags.get("policy"))
+      : existingTarget?.policyMode;
+    if (!policyMode && !existingTarget && stdinIsTTY && stdoutIsTTY) {
+      const answer = await (io.ask ?? askInTerminal)(
+        "Let your agent do everything on this Mac without asking you? You can change this later with `t3nokvm policy`. [y/N] ",
+      );
+      policyMode = /^y(es)?$/i.test(answer.trim()) ? "full-access" : "owner-approved";
+    }
+    if (policyMode === "full-access" && policyModeFor(existing, targetId) !== "full-access") {
+      authorizeFullAccess(existing, targetId);
+    }
 
     let loginPasswordRef: SecretRef;
     if (flags.has("password-file")) {
@@ -452,7 +526,9 @@ export async function runCli(argv: string[], io: CliRuntimeIo = {}): Promise<voi
     const rfbAllowInsecureAuth = flags.get("rfb-allow-insecure-auth") === "true";
 
     const targetCfg: TargetConfig = {
+      ...existingTarget,
       id: targetId,
+      policyMode,
       mode,
       host,
       sshUser: user,
@@ -473,7 +549,6 @@ export async function runCli(argv: string[], io: CliRuntimeIo = {}): Promise<voi
     const next = T3NoKVMConfigSchema.parse({
       ...existing,
       defaultTarget: targetId,
-      policyMode,
       targets: {
         ...existing.targets,
         [targetId]: targetCfg,
@@ -482,7 +557,7 @@ export async function runCli(argv: string[], io: CliRuntimeIo = {}): Promise<voi
     saveConfig(next);
     stdout(`Saved t3nokvm config to ${getConfigPath()}`);
     stdout(
-      `Default target: ${targetId} (${mode} -> ${host}), policyMode: ${policyMode}, sshHostKeyStrict: ${sshHostKeyStrict}`,
+      `Default target: ${targetId} (${mode} -> ${host}), policyMode: ${policyModeFor(loadConfig(), targetId)}, sshHostKeyStrict: ${sshHostKeyStrict}`,
     );
     if (!flags.has("user")) {
       stdout(
@@ -513,13 +588,34 @@ export async function runCli(argv: string[], io: CliRuntimeIo = {}): Promise<voi
     return;
   }
 
+  if (cmd === "policy") {
+    const config = loadConfig();
+    const target = resolveTarget(config, flags.get("target"));
+    const requested = positional[0];
+    if (requested) {
+      const mode = parsePolicyMode(requested);
+      if (loadSystemPolicy()) {
+        throw new Error(
+          `The policy mode is set for every Mac by the root-owned ${SYSTEM_POLICY_PATH}. Change policyMode there as root.`,
+        );
+      }
+      if (mode === "full-access" && policyModeFor(config, target.id) !== "full-access") {
+        authorizeFullAccess(config, target.id);
+      }
+      config.targets[target.id] = { ...target, policyMode: mode };
+      saveConfig(config);
+    }
+    stdout(`${target.id}: ${policyModeFor(config, target.id)}`);
+    return;
+  }
+
   const config = loadConfig();
   const ownerKeyFile = getOwnerKeyPath(config);
   const ownerPublicKeyFile = getOwnerPublicKeyPath(config);
   const ownerAuthTokenFile = getOwnerAuthTokenPath(config);
   const systemKillSwitchFile = getSystemKillSwitchPath(config);
   const policy = new PolicyEngine(
-    config.policyMode,
+    policyModeFor(config, flags.get("target") ?? config.defaultTarget),
     getKillSwitchPath(config),
     getLeasesPath(config),
     { systemKillSwitchFile, ownerKeyFile, ownerPublicKeyFile },
@@ -747,7 +843,6 @@ export async function runCli(argv: string[], io: CliRuntimeIo = {}): Promise<voi
         actor: "t3nokvm-cli",
         exec,
         policy,
-        policyMode: config.policyMode,
         audit,
         inspectPrompts: io.inspectPrompts,
         inspectFocus: io.inspectFocus,
@@ -804,7 +899,7 @@ export async function runCli(argv: string[], io: CliRuntimeIo = {}): Promise<voi
           ownerKeyConfigured: Boolean(ownerKeyFile),
           ownerAuthTokenConfigured: Boolean(ownerAuthTokenFile),
           leasesIntegrity: policy.verifyLeasesIntegrity(),
-          policyMode: config.policyMode,
+          policyMode: policy.mode,
           killSwitchActive: policy.isKilled(),
           activeLeases: policy.listActiveLeases(),
           securityWarnings,
