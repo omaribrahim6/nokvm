@@ -65,6 +65,48 @@ describe("unlocking the lock screen", () => {
   });
 });
 
+describe("answering an administrator prompt", () => {
+  const icon = (path: string) =>
+    `2026-12-23 22:53:49.457 I  SecurityAgent[2684:3f89] [com.apple.Authorization:SecurityAgent] Will use icon for path: ${path}`;
+
+  function answer(readLog: () => Promise<{ stdout: string; stderr: string; exitCode: number }>) {
+    const { exec } = macWithPassword();
+    const typeText = vi.fn(async () => undefined);
+    vi.spyOn(exec, "execShell").mockImplementation(readLog);
+    vi.spyOn(exec, "withRfb").mockImplementation((fn) =>
+      fn({ waitUntilInputWorks: async () => undefined, typeText, pressShortcut: async () => undefined } as unknown as RfbClient),
+    );
+    const outcome = performBrokeredUnlock(exec, {
+      wakeDisplay: false,
+      backend: "rfb",
+      inspectHealthFn: async () => ({ screenLocked: false, restoreMachineState: "0" }),
+      inspectFocusFn: async () => ({
+        available: true,
+        frontmostApp: "SecurityAgent",
+        frontmostPid: 1,
+        focusedRole: "secure-keyboard-input",
+        isSecureTextField: true,
+        ownedByProtectedAuth: true,
+      }),
+    });
+    return { outcome, typeText };
+  }
+
+  it("names the program that opened the latest prompt", async () => {
+    const log = ["Timestamp  Ty Process[PID:TID]", icon("/usr/bin/old"), icon("/Applications/My Installer.app")].join("\n");
+    const { outcome } = answer(async () => ({ stdout: log, stderr: "", exitCode: 0 }));
+    expect((await outcome).requestedBy).toBe("/Applications/My Installer.app");
+  });
+
+  it("still answers when the log cannot be read", async () => {
+    const { outcome, typeText } = answer(async () => {
+      throw new Error("timed out");
+    });
+    expect((await outcome).requestedBy).toBeUndefined();
+    expect(typeText).toHaveBeenCalledWith("hunter2", 25);
+  });
+});
+
 describe("runAsAdmin", () => {
   it("keeps the password out of the command and refuses unverified hosts", async () => {
     const { exec } = macWithPassword();

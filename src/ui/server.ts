@@ -957,6 +957,7 @@ export async function startWebUiServer(options: StartUiOptions = {}): Promise<{
       if (req.method === "POST" && url.pathname === "/api/unlock-session") {
         audit.record({ actor: "owner-ui", target: target.id, action: "ui_unlock_session", capability: "unlock-session", decision: "allow" });
         const out = await performBrokeredUnlock(exec, { wakeDisplay: false, backend: "rfb", requireProtectedTarget: true });
+        audit.recordPromptRequester("owner-ui", target.id, out.requestedBy);
         sendJson(res, 200, { ok: true, message: out.details });
         return;
       }

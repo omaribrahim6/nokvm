@@ -30,6 +30,8 @@ Be honest about what OS isolation boundary you are running in. Software policy c
    - `mac_app_login` types a saved app password only while the app in front holds secure keyboard input and satisfies the code-signing requirement the owner enrolled with `t3nokvm app-login add`. The check runs again right before typing. Without Accessibility permission the helper cannot name the exact field, so the guarantee is per app, not per field.
    - Honest limit: after typing, the app has the password. An app with a "show password" button can put it on screen, where the agent can see it in a screenshot. Browsers are refused at enrollment, because their signature does not say which website a field belongs to; an app that shows web pages without registering for web links has the same problem and is not detected, so do not enroll one.
 
+   - A verified prompt is genuine, but any program can open one. When macOS names that program in its log, `mac_unlock_session` returns it as `requestedBy` and the audit log records it. This is information after the fact and never blocks.
+
 4. **Strict Transport & RFB Anti-Downgrade**
    - `sshHostKeyStrict` defaults to `true` (`StrictHostKeyChecking=yes`). Pre-boot FileVault SSH unlock unconditionally refuses to run when `sshHostKeyStrict` is `false`.
    - RFB connections require Apple Diffie-Hellman (Security Type 30) by default and reject downgrades to Security Type 1 (`None`) or Type 2 (`VNC DES`) unless `rfbAllowInsecureAuth: true` is explicitly configured.

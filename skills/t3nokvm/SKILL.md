@@ -24,6 +24,7 @@ Use the `t3nokvm` MCP server whenever a task on a macOS machine stalls on a syst
    - Pass `fullResolution: true` only when you need Retina detail; the image is then in framebuffer pixels (`imageCoordinateSpace: "framebuffer"`, size in `framebufferWidth`/`framebufferHeight`), so pass `coordinateSpace: "framebuffer"` to `mac_click`, `mac_move` and `mac_scroll` when using coordinates read from it.
 3. For password-protected dialogs (`SecurityAgent`, Lock Screen, Keychain Access password prompt, Privacy & Security "Use Password..." sheet):
    - If a Touch ID sheet shows **"Use Password..."**, send `mac_key` (`shortcut: "return"`) or click **"Use Password..."** first.
+   - Only answer a prompt you expected. `requestedBy` in the result names the program that opened it; tell the user if it is not one you started.
    - Then call `mac_unlock_session` (which enforces a built-in safety guard: it refuses to type unless the screen is locked or focus is a secure text field owned by a `SecCode`-verified Apple system auth process).
 4. For TCC consent dialogs (`Allow` / `Don't Allow`) or Keychain `Allow`/`Always Allow`/`Deny` buttons:
    - Call `mac_click` (routes over native RFB `screensharingd` or DriverKit VirtualHID, bypassing `CGEvent` synthetic-click drops). If a verified protected prompt is active, the server requires a `protected-prompt` lease and returns `Policy denied` until the owner grants one.

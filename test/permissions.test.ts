@@ -8,7 +8,7 @@ import type { DetectedPrompt } from "../src/macos/prompts.js";
 import type { RfbClient } from "../src/rfb/client.js";
 import type { ExecResult } from "../src/transport/ssh.js";
 import { TargetExecutor } from "../src/transport/target.js";
-import { runPermissionTest } from "../src/verify/permission-test.js";
+import { comparePermissionReports, runPermissionTest } from "../src/verify/permission-test.js";
 
 const APP = "dev.example.PermApp";
 const ok = (stdout: string): ExecResult => ({ stdout, stderr: "", exitCode: 0 });
@@ -168,13 +168,13 @@ function fakeMac(services: string[], press: (side: "left" | "right") => [number,
 }
 
 const honest = (side: "left" | "right"): [number, number] => [side === "left" ? 0 : 2, 2];
-const options = () => ({ app: "/Applications/Perm App.app", outputDir: join(dir, "out"), waitSeconds: 8 });
+const options = (out: string) => ({ app: "/Applications/Perm App.app", outputDir: join(dir, out), waitSeconds: 8 });
 
 /** Runs the test on a simulated clock, so its waiting takes no time. */
-async function runTest(exec: TargetExecutor) {
+async function runTest(exec: TargetExecutor, out = "out") {
   vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
   let settled = false;
-  const outcome = runPermissionTest(exec, options()).finally(() => {
+  const outcome = runPermissionTest(exec, options(out)).finally(() => {
     settled = true;
   });
   outcome.catch(() => undefined);
@@ -269,6 +269,24 @@ describe("runPermissionTest", () => {
     vi.spyOn(exec, "withRfb").mockRejectedValue(new Error("connection lost"));
     await expect(runTest(exec)).rejects.toThrow(/connection lost/);
     expect(scripts.at(-1)).toContain("tccutil reset All");
+  });
+});
+
+describe("comparePermissionReports", () => {
+  it("lists what changed between two reports and ignores the order of the prompts", async () => {
+    const before = (await runTest(fakeMac(["Microphone", "Camera"], honest).exec)).report;
+    const same = (await runTest(fakeMac(["Camera", "Microphone"], honest).exec, "same")).report;
+    expect(comparePermissionReports(before, same)).toEqual([]);
+
+    const after = (await runTest(fakeMac(["Camera", "Photos"], honest).exec, "after")).report;
+    after.runs[0]!.permissions[0]!.prompt!.height = 300;
+    expect(comparePermissionReports(before, after)).toEqual([
+      `Don't Allow, Microphone: was "pass, recorded denied, 260x220 prompt from UserNotificationCenter", now "not asked"`,
+      `Don't Allow, Camera: was "pass, recorded denied, 260x220 prompt from UserNotificationCenter", now "pass, recorded denied, 260x300 prompt from UserNotificationCenter"`,
+      `Allow, Microphone: was "pass, recorded allowed, 260x220 prompt from UserNotificationCenter", now "not asked"`,
+      `Don't Allow, Photos: was "not asked", now "pass, recorded denied, 260x220 prompt from UserNotificationCenter"`,
+      `Allow, Photos: was "not asked", now "pass, recorded allowed, 260x220 prompt from UserNotificationCenter"`,
+    ]);
   });
 });
 

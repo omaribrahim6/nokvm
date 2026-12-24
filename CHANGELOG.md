@@ -8,6 +8,9 @@ All notable changes to `t3nokvm` will be documented in this file.
 - **Full access, per Mac**: `t3nokvm policy full-access --target <id>` lets agents do everything on one Mac without asking, while other Macs still ask. `init` asks once for a new Mac. This is the former `autonomous-lab` mode, whose name still works.
 - **App logins**: `t3nokvm app-login add` saves a password for one Mac app, and `mac_app_login` types it only into the app with that code signature. The agent never sees it. Browsers are refused.
 - **Permission testing**: `t3nokvm test-permissions --app <path>` and `mac_test_permissions` open an app with its permissions reset, press Don't Allow on every prompt, repeat with Allow, and report what macOS recorded and whether the app kept running.
+- **macOS prompt changelog**: `test-permissions --baseline <report.json>` lists what changed since an earlier report. A monthly GitHub job does this for macOS 15 and 26 with a small sample app, and fails when Apple changed a prompt. The recorded prompts are in `docs/prompts`.
+- **Who asked**: when `unlock` or `mac_unlock_session` answers an administrator prompt, the result and the audit log name the program that opened it. This never blocks anything.
+- **[Guides](docs/GUIDES.md)** for never typing your Mac password into a prompt again, and for helping a relative with their Mac.
 - **`mac_drag`** and `t3nokvm drag`: press at one point, move to another and release, for selecting text, moving windows, dragging files and moving sliders. It follows the same prompt check and lease rules as `mac_click`.
 
 ### Changed

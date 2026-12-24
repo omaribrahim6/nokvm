@@ -72,7 +72,12 @@ import { inspectTargetSecretWarnings, readSecretFile } from "./security/secrets.
 import { RfbPool } from "./transport/rfb-pool.js";
 import { defaultLocalUsername, shellQuote, TargetExecutor } from "./transport/target.js";
 import { startWebUiServer } from "./ui/server.js";
-import { PERMISSION_TEST_WAIT_SECONDS, runPermissionTest } from "./verify/permission-test.js";
+import {
+  comparePermissionReports,
+  PERMISSION_TEST_WAIT_SECONDS,
+  runPermissionTest,
+  type PermissionTestReport,
+} from "./verify/permission-test.js";
 import { runMacVerificationSuite } from "./verify/runner.js";
 import {
   requiredVerifyCapabilities,
@@ -393,8 +398,9 @@ Usage:
   t3nokvm unlock-filevault [--target <id>]   Unlock macOS 26+ Apple Silicon FileVault over strict-host-key SSH
   t3nokvm verify [--target <id>] [--out <dir>] [--scenarios <id,id>] [--include-destructive]
                                              Run empirical macOS prompt & capability verification suite
-  t3nokvm test-permissions --app <path to the .app on the Mac> [--wait <seconds>] [--out <dir>] [--target <id>]
-                                             Press Don't Allow, then Allow, on every permission prompt the app opens
+  t3nokvm test-permissions --app <path to the .app on the Mac> [--wait <seconds>] [--out <dir>] [--baseline <report.json>] [--target <id>]
+                                             Press Don't Allow, then Allow, on every permission prompt the app opens;
+                                             with --baseline, fail when something changed since that report
   t3nokvm scenarios                          List all verification scenarios
   t3nokvm print-t3-config                    Print T3 Code MCP server registration payload (no password env vars)
   t3nokvm --version                          Print the installed t3nokvm version
@@ -1029,6 +1035,7 @@ export async function runCli(argv: string[], io: CliRuntimeIo = {}): Promise<voi
     const res = await performBrokeredUnlock(exec, {
       wakeDisplay: flags.get("wake") !== "false",
     });
+    audit.recordPromptRequester("t3nokvm-cli", target.id, res.requestedBy);
     stdout(JSON.stringify(res, null, 2));
     return;
   }
@@ -1204,6 +1211,10 @@ export async function runCli(argv: string[], io: CliRuntimeIo = {}): Promise<voi
     if (!(waitSeconds >= 1 && waitSeconds <= 300)) {
       throw new Error("Invalid --wait. Use 1 to 300 seconds.");
     }
+    const baselinePath = flags.get("baseline");
+    const baseline = baselinePath
+      ? (JSON.parse(readFileSync(baselinePath, "utf8")) as PermissionTestReport)
+      : undefined;
     enforcePolicy("protected-prompt", "test-permissions", { app });
     // One connection for the whole test, which looks at the screen and clicks dozens of times.
     const connections = new RfbPool({ isKilled: () => policy.isKilled() });
@@ -1215,6 +1226,12 @@ export async function runCli(argv: string[], io: CliRuntimeIo = {}): Promise<voi
     stdout(readFileSync(markdownPath, "utf8"));
     stdout(`Report and screenshots: ${dirname(markdownPath)}`);
     if (!report.passed) process.exitCode = 1;
+    if (baseline) {
+      const changes = comparePermissionReports(baseline, report);
+      stdout(`Changes since macOS ${baseline.macosVersion} (${baseline.generatedAt.slice(0, 10)}): ${changes.length || "none"}`);
+      for (const change of changes) stdout(`- ${change}`);
+      if (changes.length > 0) process.exitCode = 1;
+    }
     return;
   }
 
