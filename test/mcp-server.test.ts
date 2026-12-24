@@ -13,7 +13,7 @@ afterEach(() => {
 });
 
 describe("T3NoKVM T3 Code MCP Server", () => {
-  it("registers all 14 tools and enforces owner-approved policy on elevated actions", async () => {
+  it("registers every tool and enforces owner-approved policy on elevated actions", async () => {
     const dir = mkdtempSync(join(tmpdir(), "t3nokvm-mcp-"));
     dirs.push(dir);
 
@@ -47,6 +47,7 @@ describe("T3NoKVM T3 Code MCP Server", () => {
     const { tools } = await client.listTools();
     const toolNames = tools.map((t) => t.name).sort();
     expect(toolNames).toEqual([
+      "mac_app_login",
       "mac_click",
       "mac_clipboard",
       "mac_drag",

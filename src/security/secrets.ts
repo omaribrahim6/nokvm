@@ -226,6 +226,9 @@ export function inspectTargetSecretWarnings(target: TargetConfig): string[] {
   return [
     ...inspectSecretRefWarnings(target.loginPasswordRef, `${target.id}.loginPasswordRef`),
     ...inspectSecretRefWarnings(target.rfbPasswordRef, `${target.id}.rfbPasswordRef`),
+    ...Object.entries(target.appLogins).flatMap(([name, login]) =>
+      inspectSecretRefWarnings(login.passwordRef, `${target.id}.appLogins.${name}`),
+    ),
     ...inspectSecretRefWarnings(
       target.powerPlug?.authTokenRef,
       `${target.id}.powerPlug.authTokenRef`,

@@ -27,6 +27,7 @@ import {
   performScroll,
   performTypeText,
 } from "../macos/backends.js";
+import { performAppLogin } from "../macos/app-login.js";
 import { pullMacClipboard, pushMacClipboard } from "../macos/clipboard.js";
 import {
   getFileVaultStatus,
@@ -314,6 +315,7 @@ export function createNoKvmMcpServer(options: CreateServerOptions = {}): McpServ
             text: JSON.stringify(
               {
                 target: exec.target.id,
+                appLogins: Object.keys(exec.target.appLogins),
                 policyMode: policy.mode,
                 killSwitchActive: policy.isKilled(),
                 activeLeases: policy.listActiveLeases(),
@@ -614,6 +616,23 @@ export function createNoKvmMcpServer(options: CreateServerOptions = {}): McpServ
         backend: backend ?? "auto",
       });
       const res = await performBrokeredUnlock(exec, { wakeDisplay, backend });
+      return {
+        content: [{ type: "text", text: JSON.stringify(res, null, 2) }],
+      };
+    },
+  );
+
+  server.tool(
+    "mac_app_login",
+    "Type a password the owner saved for one app into that app's focused password field, without the password entering the model context. Refuses unless the app in front has the code signature the owner enrolled. mac_status lists the saved logins. Focus the password field first; type usernames with mac_type.",
+    {
+      target: z.string().optional(),
+      name: z.string().describe("Name of the saved login"),
+      submit: z.boolean().optional().describe("Press Return after the password (default true)"),
+    },
+    async ({ target, name, submit }) => {
+      const { exec } = guard("app-login", "mac_app_login", target, { name, submit });
+      const res = await performAppLogin(exec, { name, submit });
       return {
         content: [{ type: "text", text: JSON.stringify(res, null, 2) }],
       };

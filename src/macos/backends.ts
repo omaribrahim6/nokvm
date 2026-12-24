@@ -678,6 +678,7 @@ export async function performBrokeredUnlock(
 
   // Default: inject directly over native RFB (`screensharingd`) which attaches to LoginWindow & Lock Screen
   await exec.withRfb(async (client) => {
+    await client.waitUntilInputWorks();
     if ((opts.wakeDisplay ?? true) && screenLocked) {
       await client.pressShortcut("shift");
       await new Promise((r) => setTimeout(r, 350));

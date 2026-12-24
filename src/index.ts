@@ -19,6 +19,7 @@ export * from "./macos/health.js";
 export * from "./macos/power.js";
 export * from "./macos/prompts.js";
 export * from "./macos/backends.js";
+export * from "./macos/app-login.js";
 export * from "./ui/server.js";
 export * from "./mcp/server.js";
 export * from "./verify/scenarios.js";

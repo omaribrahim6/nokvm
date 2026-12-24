@@ -17,6 +17,7 @@ import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import {
+  AppLoginNameSchema,
   PolicyModeSchema,
   T3NoKVMConfigSchema,
   type PolicyMode,
@@ -51,6 +52,7 @@ import {
   performTypeText,
 } from "./macos/backends.js";
 import { formatDoctorChecklist } from "./doctor.js";
+import { performAppLogin, readAppRequirement } from "./macos/app-login.js";
 import { getFileVaultStatus, unlockPrebootFileVaultOverSsh } from "./macos/filevault.js";
 import { inspectMacHealth, recoverMacServices } from "./macos/health.js";
 import { getKeychainStatus, hardenHeadlessKeychain, unlockKeychain } from "./macos/keychain.js";
@@ -94,8 +96,60 @@ export interface CliRuntimeIo {
 }
 
 /** Works in sh, bash and zsh, whose `read` options differ. */
-export function savePasswordCommand(path: string): string {
-  return `(umask 077; trap 'stty echo' EXIT; printf 'Mac password: '; stty -echo; IFS= read -r pw; echo; printf '%s\\n' "$pw" > ${shellQuote(path)})`;
+export function savePasswordCommand(path: string, label = "Mac password"): string {
+  return `(umask 077; trap 'stty echo' EXIT; printf '${label}: '; stty -echo; IFS= read -r pw; echo; printf '%s\\n' "$pw" > ${shellQuote(path)})`;
+}
+
+/** Where a password is stored, from the --password-* flags or the platform's default place. */
+function secretRefFromFlags(
+  flags: Map<string, string>,
+  defaults: { platform: NodeJS.Platform; account: string; fileName: string },
+  stderr: (line: string) => void,
+): SecretRef {
+  if (flags.has("password-file")) {
+    return { source: "file", path: flags.get("password-file")! };
+  }
+  if (flags.has("password-op")) {
+    return { source: "op", reference: flags.get("password-op")! };
+  }
+  if (flags.has("password-keychain")) {
+    const rawKc = flags.get("password-keychain")!;
+    const idx = rawKc.indexOf(":");
+    return {
+      source: "keychain",
+      service: idx > 0 ? rawKc.slice(0, idx) : rawKc,
+      account: idx > 0 ? rawKc.slice(idx + 1) : defaults.account,
+    };
+  }
+  if (flags.has("password-env")) {
+    const varName = flags.get("password-env")!;
+    stderr(
+      `Warning: "env" secret ref (${varName}) exposes credentials to child processes sharing the environment. Prefer macOS "keychain" or a mode 0600 "file" ref.`,
+    );
+    return { source: "env", varName };
+  }
+  return defaults.platform === "darwin"
+    ? { source: "keychain", service: "t3nokvm", account: defaults.account }
+    : { source: "file", path: join(getConfigDir(), defaults.fileName) };
+}
+
+/** Tells the owner how to save the password itself, which t3nokvm never asks for. */
+function describeSecretRef(ref: SecretRef, label: string, platform: NodeJS.Platform): string {
+  switch (ref.source) {
+    case "keychain":
+      return `Secret ref: keychain:${ref.service}/${ref.account} (store with \`security add-generic-password -U -s ${ref.service} -a ${ref.account} -w\`)`;
+    case "env":
+      return `Secret ref: env:${ref.varName} (not recommended; prefer keychain or 0600 file)`;
+    case "op":
+      return `Secret ref: ${ref.reference} (read with the 1Password CLI)`;
+    case "file": {
+      if (platform !== "win32") {
+        return `Save the ${label} for t3nokvm (typed hidden, readable only by you):\n  ${savePasswordCommand(ref.path, label)}`;
+      }
+      const p = ref.path.replace(/'/g, "''");
+      return `Secret ref: file:${ref.path} (write it from PowerShell with hidden input, then restrict it to your account: $pw = Read-Host -AsSecureString '${label}'; [IO.File]::WriteAllText('${p}', [Net.NetworkCredential]::new('', $pw).Password); icacls '${p}' /inheritance:r /grant:r "$($env:USERNAME):R")`;
+    }
+  }
 }
 
 export function parseFlags(args: string[]): { positional: string[]; flags: Map<string, string> } {
@@ -169,8 +223,10 @@ function defaultRunBiometricAuth(helperPath: string, reason: string): boolean {
   }
 }
 
+type OwnerSettingChange = "policy full-access" | "app-login add";
+
 export function verifyOwnerCliAuthorization(opts: {
-  action: "grant" | "unkill" | "policy full-access";
+  action: "grant" | "unkill" | OwnerSettingChange;
   stdinIsTTY: boolean;
   stdoutIsTTY: boolean;
   env: NodeJS.ProcessEnv;
@@ -317,6 +373,12 @@ Usage:
   t3nokvm key --shortcut <chord> [--target <id>]
                                              Send a key or shortcut (policy gated)
   t3nokvm unlock [--target <id>]             Unlock macOS Lock Screen with the owner-brokered password (policy gated)
+  t3nokvm app-login add --name <name> --app <path to the .app on the Mac> [--target <id>]
+               [--password-file <path> | --password-keychain <service:account> | --password-op <op://...>]
+                                             Save a password that is only typed into that app
+  t3nokvm app-login fill --name <name> [--submit false] [--target <id>]
+                                             Type it into the app's focused password field (policy gated)
+  t3nokvm app-login [list | remove --name <name>] [--target <id>]
   t3nokvm keychain [--target <id>] [--status] [--harden]
                                              Unlock or inspect the macOS login keychain (policy gated)
   t3nokvm virtual-display [status|start|stop] [--target <id>]
@@ -359,14 +421,19 @@ export async function runCli(argv: string[], io: CliRuntimeIo = {}): Promise<voi
     return;
   }
 
-  /** `grant` needs the owner, so switching a Mac to `full-access` does too. */
-  const authorizeFullAccess = (config: T3NoKVMConfig, targetId: string): void => {
+  /** `grant` needs the owner, so settings that let agents do more need the owner too. */
+  const authorizeOwner = (
+    config: T3NoKVMConfig,
+    targetId: string,
+    action: OwnerSettingChange,
+    reason: string,
+  ): void => {
     const audit = new AuditLogger(getAuditLogPath(config));
     const record = (decision: "allow" | "deny", reason: string): void => {
       audit.record({
         actor: "owner-cli",
         target: targetId,
-        action: "policy",
+        action,
         capability: "policy-control",
         decision,
         reason,
@@ -374,14 +441,14 @@ export async function runCli(argv: string[], io: CliRuntimeIo = {}): Promise<voi
     };
     try {
       verifyOwnerCliAuthorization({
-        action: "policy full-access",
+        action,
         stdinIsTTY,
         stdoutIsTTY,
         env,
         ownerAuthTokenFile: getOwnerAuthTokenPath(config),
         platform,
         macosHelperPath: OWNER_AUTH_HELPER_PATH,
-        reason: `Give agents full access to ${targetId}`,
+        reason,
         runBiometricAuth: io.runBiometricAuth,
         helperOptional: true,
       });
@@ -389,7 +456,7 @@ export async function runCli(argv: string[], io: CliRuntimeIo = {}): Promise<voi
       record("deny", err instanceof Error ? err.message : String(err));
       throw err;
     }
-    record("allow", "Owner set policy mode to full-access");
+    record("allow", reason);
   };
 
   if (cmd === "mcp") {
@@ -491,36 +558,14 @@ export async function runCli(argv: string[], io: CliRuntimeIo = {}): Promise<voi
       policyMode = /^y(es)?$/i.test(answer.trim()) ? "full-access" : "owner-approved";
     }
     if (policyMode === "full-access" && policyModeFor(existing, targetId) !== "full-access") {
-      authorizeFullAccess(existing, targetId);
+      authorizeOwner(existing, targetId, "policy full-access", `Give agents full access to ${targetId}`);
     }
 
-    let loginPasswordRef: SecretRef;
-    if (flags.has("password-file")) {
-      loginPasswordRef = { source: "file", path: flags.get("password-file")! };
-    } else if (flags.has("password-keychain")) {
-      const rawKc = flags.get("password-keychain")!;
-      const idx = rawKc.indexOf(":");
-      const service = idx > 0 ? rawKc.slice(0, idx) : rawKc;
-      const account = idx > 0 ? rawKc.slice(idx + 1) : (user ?? targetId);
-      loginPasswordRef = { source: "keychain", service, account };
-    } else if (flags.has("password-env")) {
-      const varName = flags.get("password-env")!;
-      loginPasswordRef = { source: "env", varName };
-      stderr(
-        `Warning: "env" secret ref (${varName}) exposes credentials to child processes sharing the environment. Prefer macOS "keychain" or a mode 0600 "file" ref.`,
-      );
-    } else if (platform === "darwin") {
-      loginPasswordRef = {
-        source: "keychain",
-        service: "t3nokvm",
-        account: user ?? targetId,
-      };
-    } else {
-      loginPasswordRef = {
-        source: "file",
-        path: join(getConfigDir(), `${targetId}.secret`),
-      };
-    }
+    const loginPasswordRef = secretRefFromFlags(
+      flags,
+      { platform, account: user ?? targetId, fileName: `${targetId}.secret` },
+      stderr,
+    );
 
     const sshHostKeyStrict = flags.get("ssh-host-key-strict") !== "false";
     const rfbAllowInsecureAuth = flags.get("rfb-allow-insecure-auth") === "true";
@@ -542,6 +587,7 @@ export async function runCli(argv: string[], io: CliRuntimeIo = {}): Promise<voi
       rfbAllowPlaintextLan: false,
       rfbUsername: user,
       loginPasswordRef,
+      appLogins: existingTarget?.appLogins ?? {},
       keychainPath: "~/Library/Keychains/login.keychain-db",
       preferredBackend: "auto",
     };
@@ -564,22 +610,7 @@ export async function runCli(argv: string[], io: CliRuntimeIo = {}): Promise<voi
         `Using local username "${user ?? "(unknown)"}" for the Mac login; pass --user <mac-user> if it differs.`,
       );
     }
-    if (loginPasswordRef.source === "keychain") {
-      stdout(
-        `Secret ref: keychain:${loginPasswordRef.service}/${loginPasswordRef.account} (store with \`security add-generic-password -U -s ${loginPasswordRef.service} -a ${loginPasswordRef.account} -w\`)`,
-      );
-    } else if (loginPasswordRef.source === "file" && platform === "win32") {
-      const p = loginPasswordRef.path.replace(/'/g, "''");
-      stdout(
-        `Secret ref: file:${loginPasswordRef.path} (write it from PowerShell with hidden input, then restrict it to your account: $pw = Read-Host -AsSecureString 'Mac password'; [IO.File]::WriteAllText('${p}', [Net.NetworkCredential]::new('', $pw).Password); icacls '${p}' /inheritance:r /grant:r "$($env:USERNAME):R")`,
-      );
-    } else if (loginPasswordRef.source === "file") {
-      stdout(
-        `Save the Mac password for t3nokvm (typed hidden, readable only by you):\n  ${savePasswordCommand(loginPasswordRef.path)}`,
-      );
-    } else if (loginPasswordRef.source === "env") {
-      stdout(`Secret ref: env:${loginPasswordRef.varName} (not recommended; prefer keychain or 0600 file)`);
-    }
+    stdout(describeSecretRef(loginPasswordRef, "Mac password", platform));
     if (mode === "ssh") {
       stdout(
         `t3nokvm signs in with an SSH key. If you have not set one up, run \`ssh-copy-id ${user ? `${user}@` : ""}${host}\`. Then check everything with \`t3nokvm doctor\`.`,
@@ -600,7 +631,7 @@ export async function runCli(argv: string[], io: CliRuntimeIo = {}): Promise<voi
         );
       }
       if (mode === "full-access" && policyModeFor(config, target.id) !== "full-access") {
-        authorizeFullAccess(config, target.id);
+        authorizeOwner(config, target.id, "policy full-access", `Give agents full access to ${target.id}`);
       }
       config.targets[target.id] = { ...target, policyMode: mode };
       saveConfig(config);
@@ -995,6 +1026,51 @@ export async function runCli(argv: string[], io: CliRuntimeIo = {}): Promise<voi
       wakeDisplay: flags.get("wake") !== "false",
     });
     stdout(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  if (cmd === "app-login") {
+    const action = positional[0] ?? "list";
+    if (action === "list") {
+      const names = Object.keys(target.appLogins);
+      stdout(names.length > 0 ? names.join("\n") : `No app logins saved for ${target.id}.`);
+      return;
+    }
+    const name = AppLoginNameSchema.safeParse(flags.get("name")).data;
+    if (!name) {
+      throw new Error("Missing or invalid --name. Use letters, digits, dots, dashes and underscores.");
+    }
+    if (action === "fill") {
+      enforcePolicy("app-login", "app-login", { name });
+      const res = await performAppLogin(exec, { name, submit: flags.get("submit") !== "false" });
+      stdout(JSON.stringify(res, null, 2));
+      return;
+    }
+    const { [name]: _replaced, ...others } = target.appLogins;
+    if (action === "remove") {
+      config.targets[target.id] = { ...target, appLogins: others };
+      saveConfig(config);
+      stdout(`Removed app login "${name}" from ${target.id}. The saved password itself was not deleted.`);
+      return;
+    }
+    if (action !== "add") {
+      throw new Error(`Unknown app-login action "${action}". Use add, fill, list or remove.`);
+    }
+    const appPath = flags.get("app");
+    if (!appPath) {
+      throw new Error("Missing --app. Pass the path of the app on the Mac, such as /Applications/Example.app.");
+    }
+    authorizeOwner(config, target.id, "app-login add", `Save an app login "${name}" for ${appPath} on ${target.id}`);
+    const requirement = await readAppRequirement(exec, appPath);
+    const passwordRef = secretRefFromFlags(
+      flags,
+      { platform, account: `${target.id}.${name}`, fileName: `${target.id}.${name}.secret` },
+      stderr,
+    );
+    config.targets[target.id] = { ...target, appLogins: { ...others, [name]: { requirement, passwordRef } } };
+    saveConfig(config);
+    stdout(`Saved app login "${name}" for ${appPath} on ${target.id}. It is only typed into an app that matches:\n  ${requirement}`);
+    stdout(describeSecretRef(passwordRef, `${name} password`, platform));
     return;
   }
 

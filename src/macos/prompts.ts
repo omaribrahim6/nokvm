@@ -1,6 +1,7 @@
 import type { ExecResult } from "../transport/ssh.js";
 import { shellQuote, type TargetExecutor } from "../transport/target.js";
 import { getDesktopOrigin } from "./desktop.js";
+import { SECURE_INPUT_PID_COMMAND } from "./session.js";
 
 export interface PromptButton {
   title: string;
@@ -308,7 +309,7 @@ const SECURE_INPUT_MARKER = "--- secure-input ---";
  */
 const SECURE_INPUT_OWNER_SCRIPT = [
   `echo; echo "${SECURE_INPUT_MARKER}"`,
-  `pid=$(ioreg -n Root -d1 -w0 | sed -n 's/.*"kCGSSessionSecureInputPID"=\\([0-9]*\\).*/\\1/p' | head -n 1)`,
+  `pid=$(${SECURE_INPUT_PID_COMMAND})`,
   'if [ -n "$pid" ] && codesign --verify -R="anchor apple" "$pid" 2>/dev/null; then echo "$pid"; ps -o comm= -p "$pid"; codesign -dv "$pid" 2>&1 | sed -n "s/^Identifier=//p"; lsappinfo info -only pid "$(lsappinfo front)"; fi',
 ].join("; ");
 

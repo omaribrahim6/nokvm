@@ -142,7 +142,7 @@ t3nokvm policy --target mini                    # show the current mode
 | `owner-approved` (default) | Look. Everything else needs a lease. |
 | `observe` | Look. Nothing else is possible. |
 
-In every mode the agent never sees your password, the password is only typed into the Lock Screen or a verified macOS prompt, `t3nokvm kill` stops everything, and actions are logged.
+In every mode the agent never sees your password, your Mac password is only typed into the Lock Screen or a verified macOS prompt, `t3nokvm kill` stops everything, and actions are logged.
 
 - Switching a Mac to `full-access` needs an interactive terminal (plus Touch ID when `t3nokvm-macos` is installed on the controller), like `grant` does. After that nothing asks.
 - `full-access` was called `autonomous-lab` before 2026-12-23. The old name still works.
@@ -152,7 +152,7 @@ In every mode the agent never sees your password, the password is only typed int
 
 In the default `owner-approved` policy mode:
 - Agents can always call read-only tools (`mac_status`, `mac_screenshot`, `mac_inspect_prompts`).
-- Any mutating or protected action (`mac_click`, `mac_move`, `mac_scroll`, `mac_drag`, `mac_type`, `mac_key`, `mac_unlock_session`, `mac_keychain_unlock`, `mac_filevault_unlock`) is **denied** until you grant a scoped, time-boxed lease locally from an interactive terminal (with Touch ID / macOS owner auth when `t3nokvm-macos` is installed; non-interactive owner automation uses a separate root-owned owner auth token file, never the signing key). Web UI `/api/grant` and `/api/unkill` require the owner session token/cookie and do not prompt for Touch ID.
+- Any mutating or protected action (`mac_click`, `mac_move`, `mac_scroll`, `mac_drag`, `mac_type`, `mac_key`, `mac_unlock_session`, `mac_app_login`, `mac_keychain_unlock`, `mac_filevault_unlock`) is **denied** until you grant a scoped, time-boxed lease locally from an interactive terminal (with Touch ID / macOS owner auth when `t3nokvm-macos` is installed; non-interactive owner automation uses a separate root-owned owner auth token file, never the signing key). Web UI `/api/grant` and `/api/unkill` require the owner session token/cookie and do not prompt for Touch ID.
 - Honest warning: `standard` policy mode allows raw `input` (keyboard/mouse) without a lease, which can drive Spotlight or Terminal; use `owner-approved` for autonomous agents.
 
 ```bash
@@ -169,6 +169,24 @@ t3nokvm unkill
 
 ---
 
+## Optional: Let Your Agent Sign In to Mac Apps
+
+Save a password for one app, and your agent can sign in to it without seeing the password:
+
+```bash
+t3nokvm app-login add --name vpn --app "/Applications/Example VPN.app" --target mini
+t3nokvm app-login --target mini                 # list saved logins
+t3nokvm app-login remove --name vpn --target mini
+```
+
+`add` reads the app's code signature from the Mac and prints how to save the password. Use `--password-op "op://Vault/Item/password"` to read it from 1Password instead. The signature stays the same across the app's updates, so you do this once.
+
+The agent clicks the password field and calls `mac_app_login`. If another app is in front, or the focused field is not a password field, nothing is typed. In `owner-approved` and `standard` mode it needs an `app-login` lease; in `full-access` it does not.
+
+Browsers are refused, because t3nokvm cannot tell which website would receive the password. An app with a "show password" button can reveal the password on screen after it is typed.
+
+---
+
 ## Step 6: Run Empirical Verification on Your MacBook
 
 ```bash
@@ -179,7 +197,7 @@ Add `--include-destructive` to also run the live Lock Screen suspend + brokered 
 
 ---
 
-## Complete MCP Tool Reference (19 Tools)
+## Complete MCP Tool Reference (20 Tools)
 
 | Tool | Purpose |
 | --- | --- |
@@ -190,6 +208,7 @@ Add `--include-destructive` to also run the live Lock Screen suspend + brokered 
 | `mac_click` / `mac_move` / `mac_scroll` | Pointer actions routed via `rfb`, `driverkit`, or `cgevent` (auto-scales Retina coords) |
 | `mac_type` / `mac_key` | Keyboard text & macOS shortcuts (`cmd+space`, `escape`, `return`) |
 | `mac_unlock_session` | Zero-exposure brokered unlock for Lock Screen, LoginWindow, or `SecurityAgent` (safety guard requires Lock Screen or `SecCode`-verified Apple-signed secure text field focus) |
+| `mac_app_login` | Type a saved password into the one app it was saved for, checked by code signature |
 | `mac_keychain_unlock` | Brokered `login.keychain-db` unlock via zero-argv Swift `SecKeychainUnlock` over stdin + auto-lock settings (`security set-key-partition-list` remains a manual interactive step) |
 | `mac_filevault_unlock` | Status, macOS 26+ Apple Silicon pre-boot SSH unlock, or `fdesetup authrestart` |
 | `mac_recover_services` | Restart hung `pboard` / `screensharingd`, set `RestoreMachineState=NO`, start `caffeinate` |
