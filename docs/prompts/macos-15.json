@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-23T23:55:23.817Z",
+  "generatedAt": "2026-12-24T00:05:14.399Z",
   "targetId": "ci",
   "macosVersion": "15.8.3",
   "app": "/Users/Shared/Prompt Sample.app",
@@ -16,8 +16,8 @@
           "screenshot": "deny-1.png",
           "prompt": {
             "process": "UserNotificationCenter",
-            "width": 278,
-            "height": 236
+            "width": 260,
+            "height": 220
           }
         },
         {
@@ -122,8 +122,8 @@
           "screenshot": "allow-1.png",
           "prompt": {
             "process": "UserNotificationCenter",
-            "width": 264,
-            "height": 224
+            "width": 260,
+            "height": 220
           }
         },
         {
