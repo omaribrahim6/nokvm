@@ -1,0 +1,222 @@
+{
+  "generatedAt": "2026-12-24T00:05:14.399Z",
+  "targetId": "ci",
+  "macosVersion": "15.8.3",
+  "app": "/Users/Shared/Prompt Sample.app",
+  "bundleId": "dev.t3nokvm.prompt-sample",
+  "passed": true,
+  "runs": [
+    {
+      "choice": "deny",
+      "permissions": [
+        {
+          "service": "AddressBook",
+          "recorded": "denied",
+          "status": "pass",
+          "screenshot": "deny-1.png",
+          "prompt": {
+            "process": "UserNotificationCenter",
+            "width": 260,
+            "height": 220
+          }
+        },
+        {
+          "service": "Microphone",
+          "recorded": "denied",
+          "status": "pass",
+          "screenshot": "deny-2.png",
+          "prompt": {
+            "process": "UserNotificationCenter",
+            "width": 260,
+            "height": 220
+          }
+        },
+        {
+          "service": "Camera",
+          "recorded": "denied",
+          "status": "pass",
+          "screenshot": "deny-3.png",
+          "prompt": {
+            "process": "UserNotificationCenter",
+            "width": 260,
+            "height": 220
+          }
+        },
+        {
+          "service": "Photos",
+          "recorded": "denied",
+          "status": "pass",
+          "screenshot": "deny-4.png",
+          "prompt": {
+            "process": "UserNotificationCenter",
+            "width": 260,
+            "height": 254
+          }
+        },
+        {
+          "service": "Calendar",
+          "recorded": "denied",
+          "status": "pass",
+          "screenshot": "deny-5.png",
+          "prompt": {
+            "process": "UserNotificationCenter",
+            "width": 260,
+            "height": 254
+          }
+        },
+        {
+          "service": "Reminders",
+          "recorded": "denied",
+          "status": "pass",
+          "screenshot": "deny-6.png",
+          "prompt": {
+            "process": "UserNotificationCenter",
+            "width": 260,
+            "height": 220
+          }
+        },
+        {
+          "service": "AppleEvents",
+          "recorded": "unlogged",
+          "status": "unverified",
+          "screenshot": "deny-7.png",
+          "prompt": {
+            "process": "UserNotificationCenter",
+            "width": 260,
+            "height": 284
+          }
+        },
+        {
+          "service": "ScreenCapture",
+          "recorded": "nothing",
+          "status": "manual",
+          "screenshot": "deny-8.png",
+          "prompt": {
+            "process": "universalAccessAuthWarn",
+            "width": 461,
+            "height": 177
+          }
+        },
+        {
+          "service": "Accessibility",
+          "recorded": "nothing",
+          "status": "manual",
+          "screenshot": "deny-9.png",
+          "prompt": {
+            "process": "universalAccessAuthWarn",
+            "width": 461,
+            "height": 177
+          }
+        }
+      ],
+      "appStillRunning": true,
+      "screenshot": "deny-end.png"
+    },
+    {
+      "choice": "allow",
+      "permissions": [
+        {
+          "service": "AddressBook",
+          "recorded": "allowed",
+          "status": "pass",
+          "screenshot": "allow-1.png",
+          "prompt": {
+            "process": "UserNotificationCenter",
+            "width": 260,
+            "height": 220
+          }
+        },
+        {
+          "service": "Microphone",
+          "recorded": "allowed",
+          "status": "pass",
+          "screenshot": "allow-2.png",
+          "prompt": {
+            "process": "UserNotificationCenter",
+            "width": 260,
+            "height": 220
+          }
+        },
+        {
+          "service": "Camera",
+          "recorded": "allowed",
+          "status": "pass",
+          "screenshot": "allow-3.png",
+          "prompt": {
+            "process": "UserNotificationCenter",
+            "width": 260,
+            "height": 220
+          }
+        },
+        {
+          "service": "Photos",
+          "recorded": "allowed",
+          "status": "pass",
+          "screenshot": "allow-4.png",
+          "prompt": {
+            "process": "UserNotificationCenter",
+            "width": 260,
+            "height": 254
+          }
+        },
+        {
+          "service": "Calendar",
+          "recorded": "allowed",
+          "status": "pass",
+          "screenshot": "allow-5.png",
+          "prompt": {
+            "process": "UserNotificationCenter",
+            "width": 260,
+            "height": 254
+          }
+        },
+        {
+          "service": "Reminders",
+          "recorded": "allowed",
+          "status": "pass",
+          "screenshot": "allow-6.png",
+          "prompt": {
+            "process": "UserNotificationCenter",
+            "width": 260,
+            "height": 220
+          }
+        },
+        {
+          "service": "AppleEvents",
+          "recorded": "unlogged",
+          "status": "unverified",
+          "screenshot": "allow-7.png",
+          "prompt": {
+            "process": "UserNotificationCenter",
+            "width": 260,
+            "height": 284
+          }
+        },
+        {
+          "service": "ScreenCapture",
+          "recorded": "nothing",
+          "status": "manual",
+          "screenshot": "allow-8.png",
+          "prompt": {
+            "process": "universalAccessAuthWarn",
+            "width": 461,
+            "height": 177
+          }
+        },
+        {
+          "service": "Accessibility",
+          "recorded": "nothing",
+          "status": "manual",
+          "screenshot": "allow-9.png",
+          "prompt": {
+            "process": "universalAccessAuthWarn",
+            "width": 461,
+            "height": 177
+          }
+        }
+      ],
+      "appStillRunning": true,
+      "screenshot": "allow-end.png"
+    }
+  ]
+}
